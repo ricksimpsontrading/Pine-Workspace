@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Build the datasets, the expected documents and the manifest of the cases.
 
 Deterministic: running it twice yields byte-identical files. Expected values

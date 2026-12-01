@@ -136,7 +136,7 @@ class WorkFollowUp(unittest.TestCase):
     def test_close_saves_give_one_computation_of_the_last_revision(self):
         calls = []
 
-        def fake_compute(root, sess, reason):
+        def fake_compute(root, sess, reason, **kw):
             rev = live._sha(sess["work_source"]); calls.append((rev, Path(sess["work_source"]).read_text()))
             live._write_json(live.work_dir(root, "x") / "latest.json", {"revision_sha256": rev, "state": "ok"})
         live._write_json(live.work_dir(self.root, "x") / "latest.json", {"revision_sha256": live._sha(self.src), "state": "ok"})

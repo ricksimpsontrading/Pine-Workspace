@@ -6,8 +6,11 @@ Run from the DOWNLOADED package folder:  python3 install.py [--target DIR]
 The package folder (where this file lives) is distinct from the folder where
 Pine Workspace gets installed. On the first run you choose the target folder
 (a default is proposed and editable; paths with spaces are fine); the choice
-is remembered in ~/.config/pine-workspace/install.json and proposed again on
-later runs. An existing installation is detected and never overwritten.
+is remembered in $XDG_CONFIG_HOME/pine-workspace/install.json (default
+~/.config/pine-workspace/install.json) and proposed again on later runs.
+`--no-record` never writes that file; a record that points to another existing
+installation is kept unless `--replace-record` is given. An existing
+installation is detected and never overwritten.
 
 What is installed (corrected 2026-11-13, audit A-02, A-04, A-05, A-06): only
 the files listed by the package's core manifest (PWS_DISTRIBUTION.json), after
@@ -22,7 +25,7 @@ Every step is checked: a failed `init` installs nothing; a missing or failing
 Git is reported as the documented degraded mode.
 
 Standard library only; no network; nothing outside the target folder is
-modified except the small record file above.
+modified except the small record file above (none with --no-record).
 """
 import argparse
 import datetime
@@ -36,7 +39,14 @@ import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 
-RECORD = Path.home() / ".config" / "pine-workspace" / "install.json"
+def record_path():
+    """The record file: $XDG_CONFIG_HOME/pine-workspace/install.json when that variable holds an absolute
+    path (XDG base directory rule), else ~/.config/pine-workspace/install.json."""
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    base = Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".config"
+    return base / "pine-workspace" / "install.json"
+
+
 PACKAGE_DIR = Path(__file__).resolve().parent
 MARKER = "PWS_DISTRIBUTION.json"
 # PWS_DISTRIBUTION.json is COPIED: it becomes the installed core manifest used by
@@ -79,6 +89,8 @@ TEXT = {
         "skipped_components": "Local test components not prepared (PWS_INSTALL_SKIP_COMPONENTS=1). Prepare them with: python3 -m tools.pws_workspace components prepare --text",
         "partial": "Installed, but the local test components are not all ready (see above). Your installation is usable; the missing part can be resumed at any time.",
         "recorded": "Install path recorded in {record}",
+        "record_kept": "Install path not recorded: {record} points to another installation ({other}), kept as it is. Run again with --replace-record to point it to this installation.",
+        "record_skipped": "Install path not recorded (--no-record): no record file was written.",
         "record_failed": "Could not record the install path in {record} ({detail}); the installation itself is complete.",
         "git_init": "Git repository initialized (local-first, no remote).",
         "git_missing": "Git not found: installed without a local repository (degraded mode, see the doctor).",
@@ -115,6 +127,8 @@ TEXT = {
         "skipped_components": "Composants des tests locaux non préparés (PWS_INSTALL_SKIP_COMPONENTS=1). Préparez-les avec : python3 -m tools.pws_workspace components prepare --text",
         "partial": "Installé, mais les composants des tests locaux ne sont pas tous prêts (voir ci-dessus). L'installation est utilisable ; la partie manquante peut être reprise à tout moment.",
         "recorded": "Chemin d'installation enregistré dans {record}",
+        "record_kept": "Chemin d'installation non enregistré : {record} désigne une autre installation ({other}), conservée telle quelle. Relancer avec --replace-record pour le faire pointer vers cette installation.",
+        "record_skipped": "Chemin d'installation non enregistré (--no-record) : aucun fichier d'enregistrement n'a été écrit.",
         "record_failed": "Le chemin d'installation n'a pas pu être enregistré dans {record} ({detail}) ; l'installation elle-même est complète.",
         "git_init": "Dépôt Git initialisé (local-first, aucun remote).",
         "git_missing": "Git introuvable : installé sans dépôt local (mode dégradé, voir le diagnostic).",
@@ -131,15 +145,33 @@ def t(lang, key, **kw):
 
 def read_record():
     try:
-        data = json.loads(RECORD.read_text(encoding="utf-8"))
+        data = json.loads(record_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
 
 def write_record(data):
-    RECORD.parent.mkdir(parents=True, exist_ok=True)
-    RECORD.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    record = record_path()
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def other_installation(record, target):
+    """The installation another valid record points to (an existing installation folder other than
+    `target`), else None: only such a pointer is protected from silent replacement."""
+    path = record.get("path") if isinstance(record, dict) else None
+    if not isinstance(path, str) or not path.strip():
+        return None
+    other = Path(path).expanduser()
+    try:
+        if not other.is_dir() or not is_existing_install(other):
+            return None
+        if os.path.samefile(str(other), str(target)):
+            return None
+    except OSError:
+        return None
+    return other
 
 
 def is_existing_install(path):
@@ -261,6 +293,10 @@ def main(argv=None):
     parser.add_argument("--language", choices=("en", "fr"), help="menus/diagnostics language")
     parser.add_argument("--copyright-holder", default=None)
     parser.add_argument("--yes", action="store_true", help="no interactive confirmation")
+    parser.add_argument("--no-record", action="store_true",
+                        help="do not write the install path record (trial or test installations)")
+    parser.add_argument("--replace-record", action="store_true",
+                        help="replace a record that points to another existing installation")
     args = parser.parse_args(argv)
     lang = args.language or "en"
     if sys.version_info < (3, 9):
@@ -409,13 +445,19 @@ def main(argv=None):
         print(t(lang, "copy_failed", detail=exc))
         return 1
     print(git_message)
-    try:
-        write_record({"path": str(target), "installed_at_version": (PACKAGE_DIR / "VERSION").read_text(
-            encoding="utf-8").strip() if (PACKAGE_DIR / "VERSION").is_file() else None,
-            "language": lang})
-        print(t(lang, "recorded", record=RECORD))
-    except OSError as exc:
-        print(t(lang, "record_failed", record=RECORD, detail=exc))
+    other = None if args.no_record or args.replace_record else other_installation(read_record(), real_target)
+    if args.no_record:
+        print(t(lang, "record_skipped"))
+    elif other is not None:
+        print(t(lang, "record_kept", record=record_path(), other=other))
+    else:
+        try:
+            write_record({"path": str(target), "installed_at_version": (PACKAGE_DIR / "VERSION").read_text(
+                encoding="utf-8").strip() if (PACKAGE_DIR / "VERSION").is_file() else None,
+                "language": lang})
+            print(t(lang, "recorded", record=record_path()))
+        except OSError as exc:
+            print(t(lang, "record_failed", record=record_path(), detail=exc))
     # local test components (PineTS, demonstration data, Vela): npm ci from the shipped lockfiles,
     # nothing global; a failure never undoes the installation and can be resumed
     if os.environ.get("PWS_INSTALL_SKIP_COMPONENTS") == "1":          # maintainers' tests only, never offered to users

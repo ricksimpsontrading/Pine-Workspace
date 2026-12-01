@@ -1,203 +1,197 @@
 # Pine Workspace
 
-**A structured Claude Code workspace for developing, maintaining, and publishing Pine Script v6 projects.**
+**A Claude Code workspace for people who write and maintain TradingView Pine Script v6 indicators, strategies and libraries.**
 
-Pine Workspace (PWS) brings development workflows, coding standards, documentation, validation tools, and publication preparation into one self-contained workspace. Use it to create indicators, strategies, and libraries—or continue working on existing scripts.
+Pine Workspace (PWS) turns Claude Code into a careful assistant for your Pine projects. You ask for a change in plain language; PWS predicts what it may affect, tests it locally when that is useful, compares the result with the previous one, and keeps your decisions with their evidence. TradingView remains the final authority.
 
-Start with the guided `/pws` menu, choose an action, then select your project. Configure your own identity and choose English or French for the interface.
+**Version 3.0.0** adds an assisted development environment at the terminal: impact predictions before a result, comparisons between results, recorded judgements and decisions, and experiments that run only after your confirmation.
 
 [Download a release](https://github.com/ricksimpsontrading/Pine-Workspace/releases) · [Installation guide](INSTALL.md) · [Changelog](CHANGELOG.md) · [Licensing](docs/licensing/LICENSING.md)
 
+## Get started in three steps
+
+1. **Check the requirements:** macOS, Python 3.9+, Claude Code; Node.js and npm for local tests.
+2. **Install:** download the release ZIP, verify it, then run `python3 install.py` from the extracted folder.
+3. **Open your workspace:** run `claude` in the installation folder, then type `/pws`.
+
 ## What you can do
 
-| Task | How Pine Workspace helps |
+| You want to… | PWS helps you… |
 |---|---|
-| **Create a script** | Define the purpose, research the approach, and plan the architecture before implementation. |
-| **Import an existing script** | Examine its code, record its existing license, and establish project-specific context. |
-| **Develop and maintain** | Make focused changes with proportionate checks and a review of the resulting differences. |
-| **Document your work** | Prepare explanations and tutorials for free, private, and commercial projects. |
-| **Validate behavior** | Prepare TradingView checks and optionally run local behavioral tests with PineTS. |
-| **Request an audit** | Run a deeper review when explicitly requested. |
-| **Prepare publication** | Review licensing, documentation, and readiness before authorizing an export to GitHub. |
-
-The same development and documentation standards apply to free and commercial scripts.
+| **Change an indicator** | predict which outputs may change, test the saved revision locally, and read what actually changed |
+| **Continue an existing script** | import it with its existing licence and build the context Claude Code needs |
+| **Start a new script** | define the purpose, research the approach and plan the architecture before writing code |
+| **Remember why** | record your decisions with the judgements and runs they rest on, and find them again later |
+| **Compare two versions of an idea** | prepare a declared experiment, confirm its computations, then reread its archive without computing |
+| **Publish** | prepare documentation, licence texts, TradingView checks and a GitHub export that you authorize explicitly |
 
 ## Requirements
 
 | Component | Requirement |
 |---|---|
-| **macOS** | First supported platform. Linux has not been verified; Windows support is deferred. |
-| **Python 3.9 or later** | Required for the installer and workspace tooling. The Python tooling uses the standard library. |
-| **Claude Code** | Required for the guided assistant workflows. |
-| **Git** | Recommended for local history and required for Git-based publication workflows. |
-| **Node.js and npm** | Needed for local tests and charts. With Node.js, npm and a network connection, the installer prepares PineTS and Vela automatically; without them, the workspace installs and works, and local tests wait until the components are prepared. |
+| **macOS** | The verified platform. Linux has not been verified; Windows is not supported yet. |
+| **Python 3.9 or later** | The installer and the workspace tooling (standard library only). |
+| **Claude Code** | The guided workflows run inside Claude Code. |
+| **Node.js and npm** | For local tests and the browser chart. The installer prepares them when Node.js, npm and a network connection are available; without them, everything else works. |
+| **Git** | Recommended for local history; required for GitHub exports. |
 
-Pine Workspace runs inside Claude Code. Install and configure Claude Code before starting a workspace session.
+## Install
 
-## Quick start
+1. From the [Releases page](https://github.com/ricksimpsontrading/Pine-Workspace/releases), download `pine-workspace-3.0.0.zip` and `pine-workspace-3.0.0.zip.sha256` into the same folder, then check the download:
 
-### 1. Download and verify
+   ```bash
+   shasum -a 256 -c pine-workspace-3.0.0.zip.sha256
+   ```
 
-From the [Releases page](https://github.com/ricksimpsontrading/Pine-Workspace/releases), download the packaged ZIP and its matching `.sha256` file.
+   It should print `OK`. This checks integrity only; the release is not signed.
 
-For version 2.3.0, place both files in the same folder and run this command from that folder:
+2. Extract the ZIP, open Terminal in the extracted folder, and run:
 
-```bash
-shasum -a 256 -c pine-workspace-2.3.0.zip.sha256
-```
+   ```bash
+   python3 install.py
+   ```
 
-The result should report `OK`. This checks download integrity; the release does not include a cryptographic signature.
+   Choose an installation folder (a new one, not the extracted folder), English or French, and the copyright holder for your own scripts. The installer then prepares the local test components: PineTS, Vela and the demonstration data, from the shipped lockfiles and inside the installation folder. If a component cannot be prepared, it tells you how to resume. [Installation guide](INSTALL.md).
 
-### 2. Install
+3. Open your workspace:
 
-Extract the ZIP, open Terminal in the extracted package folder, and run:
+   ```bash
+   cd "/path/to/your/pine-workspace"
+   python3 -m tools.pws_workspace doctor
+   claude
+   ```
 
-```bash
-python3 install.py
-```
+   Then, inside Claude Code, type `/pws`. It is a Claude Code command, not a shell command.
 
-The installer lets you choose:
+### Update from 2.3.0
 
-- an installation folder;
-- English or French;
-- the copyright holder for your own scripts.
+Never reinstall over an existing workspace. In Claude Code, open **`/pws` → Maintenance / configuration → Tools and updates → Update Pine-Workspace**. PWS searches the official releases, or uses a package you already downloaded, then shows the changes, a verified plan and one confirmation. After that, it applies the update and the migrations, then checks the result.
 
-Then, with Node.js, npm and a network connection available, it prepares the local test components automatically: PineTS (the computation engine), Vela (the browser chart) and the demonstration data, from the shipped lockfiles and inside the installation folder only. There is no option to choose and no npm command to type. If a component cannot be prepared, the installer says what is ready, what is missing and how to resume ([installation guide, section 5](INSTALL.md#5-local-test-components-prepared-by-the-installer)).
-
-**Choose a separate installation folder.** The extracted package is the installer source, not your working installation. The installer refuses to overwrite a non-empty destination.
-
-See [INSTALL.md](INSTALL.md) for detailed instructions, verification steps, and known installation limitations.
-
-### 3. Open your workspace
-
-In Terminal, switch to the installation folder you selected:
+With a downloaded package, the same steps are available as commands, run from your installation folder:
 
 ```bash
-cd "/path/to/your/pine-workspace"
-python3 -m tools.pws_workspace doctor
-claude
+python3 -m tools.pws_workspace update guide --stage prepare --package /path/to/pine-workspace-3.0.0.zip
+python3 -m tools.pws_workspace update guide --stage apply --plan-file <plan given by the previous step> --yes
 ```
 
-Once Claude Code is running, enter:
+Your scripts, settings, sessions, runs, judgements, decisions and archives are kept. The only migration records the new version number. A backup is made first, and the [migration and rollback guide](docs/architecture/MIGRATION.md) explains how to go back.
 
-```text
-/pws
+## Quick start: change an indicator and see what changed
+
+Suppose you have a script `My RSI` (a fictitious example):
+
+```pine
+//@version=6
+indicator("My RSI")
+plot(ta.rsi(close, 14), title="RSI")
+hline(70, "Upper")
+hline(30, "Lower")
 ```
 
-`/pws` is a command inside Claude Code, not a shell command.
+1. Type `/pws`, then choose **Development → Develop / fix** and your script.
+2. Ask in plain language: *"Change the RSI length from 14 to 21 and tell me what changes."*
+3. Claude Code classifies the change and, when a local test is useful, proposes one. You choose the data, for example the demonstration data (500 simulated candles). From then on, each save of the work copy is computed once by PineTS on your machine.
+4. **Before reading the result**, PWS predicts the impact of the edit:
+   - `RSI` may change, because it depends on the edited length;
+   - `Upper` and `Lower` stay identical, because they are constants.
+5. **After the computation**, PWS compares the new result with the previous one and suggests the next useful check:
+   - from bar 14 to bar 20, only the 14-period version has a value;
+   - from bar 21, the two defined values differ;
+   - `Upper` and `Lower` are identical on every bar.
+6. Claude Code records its judgement of each output (EXPECTED, UNEXPECTED or UNRESOLVED) with the runs it rests on. If you decide to keep the change, your decision can be recorded with that evidence. Later, **Development → Recall a decision or a judgement** finds it again, without computing anything.
 
-The guided menu helps you choose your next action and the script to work on.
+"May change" never means "will change", and a local PineTS result is not a TradingView validation.
+
+## The `/pws` menu
+
+The menu asks for the action first, then the script, the experiment or the archive.
+
+| Family | Main actions |
+|---|---|
+| **Development** | Develop / fix · Recall a decision or a judgement · Documentation / tutorial · New script · Import a script |
+| **Research / laboratory** | Documentary research · Prepare an experiment · Read an archived experiment |
+| **Quality / publication** | Local test (PineTS) · TradingView validation · Review · Deep audit · Licence and terms of use · Prepare a publication · GitHub export |
+| **Maintenance / configuration** | Workspace diagnostic · Detailed state · Configuration · Tools and updates · Archives and cleanup |
+
+### Assistance profiles
+
+Choose how much Claude Code explains in **Maintenance / configuration → Configuration**:
+
+| Profile | What it changes |
+|---|---|
+| **Essential** | short answers: the fact, the result, the next useful check |
+| **Adaptive** (default) | explanations matched to the question |
+| **Deep Engineering** | the full reasoning, the checks proposed and their cost |
+
+A profile changes the presentation only. Budgets, confirmations, protections and verification levels stay the same.
+
+## What the assisted development environment adds
+
+| Capability | What you get |
+|---|---|
+| **Predict the impact** | For each output: may change, stays identical, or uncertain, with the chain of definitions behind it. PWS says when an output may only be drawn elsewhere (for example `offset`) and when the analysis does not follow something (for example `strategy.equity`). |
+| **Compare results** | Each saved revision is compared with the previous good result: values present in one run only, first differences between defined values, objects or styles that changed without being announced. Runs that are not comparable are never compared. |
+| **Keep decisions and their evidence** | Claude Code's judgement of each output, and your decisions, are recorded with the runs, bars and source lines they rest on. When you read them again, PWS checks that evidence again. |
+| **Run experiments with confirmation** | A declared experiment (for example a variant of an EMA spread) stops at its plan, with its budget, until you confirm the computations. It can be resumed, and its archive is reread later without computing. |
+
+## Local computation, chart and TradingView
+
+- **PineTS** is the computation engine of local tests. It runs your exact source on local data, in a separate Node.js process. A PineTS result is an observation on your machine. It is not an authority on Pine semantics.
+- **Vela** draws a result in your browser from the files of the same run, without a second computation, and can export a PNG. It is optional: the numeric result never depends on it.
+- **TradingView** remains the authority for compilation and chart behaviour. PWS prepares the checks to perform there, in the default `manual` mode. A script is never called TradingView-validated without a real run on its exact source.
+
+| Availability | Features |
+|---|---|
+| **Standard package** | `/pws` menu and workflows, standards, documentation, licence texts, TradingView check preparation, GitHub export, recall of decisions and judgements, reading of archived experiments, updates |
+| **With the PineTS component** (Node.js and npm, prepared by the installer) | local tests, impact prediction and result comparison in a local test session, judgements on runs, experiments, `trace` and `replay` |
+| **Optional component** | Vela browser chart and PNG export: shipped in the standard package and prepared by the installer, absent from the special numeric-only package |
+| **Experimental** | automatic follow-up of a local test session, drawing of lines and fills on the chart (final state only), the `chrome-experimental` TradingView mode |
 
 ## Your workspace, your identity
 
-Personal settings are stored in `pws.config.json`, including your identity, language, and workspace preferences. This configuration is excluded from version control and public distributions.
+- **Personal settings.** Your identity, language and preferences live in `pws.config.json`. That file stays out of version control and out of distributions.
+- **Language.** English is the default interface language; French is available.
+- **Ownership.** Your scripts use your identity. PWS never inserts its author's identity as their owner.
+- **Licences.** Each project has a profile: FREE, PRIVATE or COMMERCIAL. Existing licences are recorded, never silently replaced, and generated legal templates are in English.
+- **Publication.** Commits, pushes and publications always wait for your explicit authorization. Nothing is published to GitHub or TradingView automatically.
 
-- **English is the default interface language.** French is also available.
-- **Your scripts use your identity.** Pine Workspace does not insert its author's identity as the owner of your projects.
-- **Generated legal templates are in English.** Imported legal documents retain their original content and language.
-- **Licensing is project-specific.** Existing licenses are recorded rather than silently replaced.
+## Useful commands
 
-You can change your preferences through the configuration menu.
-
-## Everyday workflows
-
-### Start a new project
-
-Open `/pws` or describe your goal to Claude Code. The development workflow considers research, architecture, and project requirements before writing code.
-
-### Continue an existing script
-
-Place the `.pine` file in a project folder under `scripts/<project-name>/` and ask Pine Workspace to import it. The onboarding workflow examines the actual code and establishes its context and licensing information.
-
-### Request focused changes or a deeper review
-
-Routine development uses checks proportionate to the change. A comprehensive audit is a separate, explicitly requested workflow.
-
-Documentation and tutorials can be prepared at any stage; they do not require publication.
-
-### Prepare a publication
-
-Publication preparation and publication itself are separate steps. Review the proposed destination and files before authorizing an export.
-
-Git commits and pushes require authorization. Preparing a publication does not automatically publish a script to GitHub or TradingView.
-
-## Validation: TradingView and PineTS
-
-**TradingView remains the authority for Pine Script compilation and chart behavior.**
-
-The default `manual` mode prepares checks for you to perform in TradingView. The optional `chrome-experimental` mode supports partial browser automation with a manual fallback.
-
-PineTS provides a local testing environment. It can help investigate behavior, but a successful PineTS test does not establish TradingView compatibility.
-
-PineTS and Vela are not bundled in the archive: the installer installs them into your installation from npm, at their pinned versions, under their own licences (see the [local test components](INSTALL.md#5-local-test-components-prepared-by-the-installer)). Their updates, verification, and rollback are managed explicitly; they are never updated silently. Once they are installed, **Tools and updates → PineTS** guides an update of the engine: search, changes and licence review, one confirmation of a verified plan, verified restore point, installation, checks, and recalibration against the existing independent references.
-
-## Updates and maintenance
-
-To update an existing installation, open `/pws`, navigate to **Maintenance / configuration → Tools and updates**, and choose **Update Pine-Workspace**.
-
-The guided workflow lets you:
-
-1. See the installed version and search the official releases (or select a local package).
-2. Review the changes, limitations, and the verified update plan: what will change, what is kept, and the checks.
-3. Confirm the plan once.
-4. Let the update and the planned migrations be applied and checked, then read the summary: result, remaining action, and recovery.
-
-**Do not reinstall over an existing workspace.** Follow the [migration and rollback guide](docs/architecture/MIGRATION.md).
-
-Workspace archives are stored locally under `docs/maintenance/archives/`. Local archives and Git history do not replace a backup on a separate device or service.
-
-### Useful diagnostics
-
-Run these commands from your installed workspace:
+Run these from your installation folder:
 
 ```bash
-# Read-only diagnostic report
-python3 -m tools.pws_workspace doctor
-
-# Compact workspace status
-python3 -m tools.pws_workspace session-status
-
-# Integrated tooling status
-python3 -m tools.pws_workspace tooling-status
+python3 -m tools.pws_workspace doctor            # read-only diagnostic report
+python3 -m tools.pws_workspace session-status    # compact workspace state
+python3 -m tools.pws_workspace tooling-status    # PineTS and Vela state
+python3 -m tools.pws_workspace version           # installed version
 ```
 
-The diagnostic command reports findings; it does not automatically repair them.
+The diagnostic reports findings; it never repairs anything by itself.
 
 ## Licensing
 
-Pine Workspace is distributed with component-specific licenses:
-
-| Component | License |
+| Component | Licence |
 |---|---|
 | **Pine Workspace core** | [Apache License 2.0](LICENSE) |
-| **PineTS adapter** | [GNU AGPL v3 only](tools/pine_exec/LICENSE) |
-| **PineTS engine and Vela chart, installed by the installer from npm** | Their own licenses (PineTS AGPL-3.0-only; Vela and vela-ui Apache-2.0); see [third-party notices](THIRD_PARTY_NOTICES.md) |
+| **PineTS adapter** (`tools/pine_exec`) | [GNU AGPL v3 only](tools/pine_exec/LICENSE) |
+| **PineTS, Vela and vela-ui**, installed by the installer from npm | their own licences (PineTS AGPL-3.0-only; Vela and vela-ui Apache-2.0, with an attribution requirement); see the [third-party notices](THIRD_PARTY_NOTICES.md) |
 | **Reusable legal templates** | [Apache License 2.0](LICENSE), plus the [Template Permission](docs/licensing/TEMPLATE_PERMISSION.md) |
 
-Your scripts have their own licensing terms. Pine Workspace provides **FREE**, **PRIVATE**, and **COMMERCIAL** profiles and supports recording recognized licenses for imported scripts. A profile does not by itself determine source visibility or publication mode.
-
-See the [license profiles](docs/licensing/PROFILES.md), [licensing matrix](docs/licensing/LICENSING.md), and [NOTICE](NOTICE) for details.
-
-The legal scope of the boundary between the Apache-licensed core and the AGPL-licensed adapter remains unresolved. The documented allocation of licenses and successful technical tests do not constitute legal clearance. Generated legal templates are starting points to adapt, not universally applicable legal advice.
+Your scripts have their own terms; see the [licence profiles](docs/licensing/PROFILES.md), the [licensing matrix](docs/licensing/LICENSING.md) and the [NOTICE](NOTICE). The legal scope of the boundary between the Apache-licensed core and the AGPL-licensed adapter is unresolved. The licence allocation and the technical tests are not legal clearance.
 
 ## Documentation
 
 | Guide | Purpose |
 |---|---|
-| [Installation](INSTALL.md) | Requirements, setup, configuration, and installation checks |
-| [Operations](docs/architecture/OPERATIONS.md) | Detailed workspace procedures |
-| [Migration and rollback](docs/architecture/MIGRATION.md) | Updating an existing installation and recovery procedures |
+| [Installation](INSTALL.md) | Requirements, setup, local test components, verification |
+| [Operations](docs/architecture/OPERATIONS.md) | Detailed procedures, including the local test session |
+| [Migration and rollback](docs/architecture/MIGRATION.md) | Updating an installation and going back |
 | [Architecture](docs/architecture/ARCHITECTURE.md) | Workspace structure and design decisions |
-| [Pine Script standard](standards/PINE_SCRIPT_V6_STANDARD.md) | Development conventions |
-| [Standard index](standards/INDEX.md) | Navigation through the standard |
-| [Licensing](docs/licensing/LICENSING.md) | Component licenses, notices, and documented uncertainties |
+| [Pine Script standard](standards/PINE_SCRIPT_V6_STANDARD.md) and its [index](standards/INDEX.md) | Development conventions |
+| [Changelog](CHANGELOG.md) | What changed in each version and the limits that remain |
 
-The reference documentation under `docs/` and `standards/` is written in English. The Claude Code instruction files (`CLAUDE.md` and the skills, rules and agents under `.claude/`) and a few internal notes are currently written in French, and the Template Permission is provided in English and French. Whatever the language of a file, Claude Code is instructed to answer in the language you configured.
+The reference documentation (`docs/`, `standards/`) is in English. The Claude Code instruction files (`CLAUDE.md` and `.claude/`) are mostly in French. Whatever the language of a file, Claude Code answers in the language you configured.
 
 ## Reporting an issue
 
-Use [GitHub Issues](https://github.com/ricksimpsontrading/Pine-Workspace/issues) to report a reproducible problem.
-
-Include your Pine Workspace version, operating system, the steps to reproduce the issue, and the relevant error message. Use a minimal example where possible.
-
-Before posting, remove credentials, personal configuration, private script source, and any other sensitive information from logs or screenshots.
+Use [GitHub Issues](https://github.com/ricksimpsontrading/Pine-Workspace/issues). Include your Pine Workspace version, your operating system, the steps to reproduce and the error message. Before posting, remove credentials, personal paths, private source code and other sensitive information.

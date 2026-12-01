@@ -13,27 +13,25 @@ Support de la skill `pws`. La structure et les textes sont **générés** par `p
 
 ```text
 PWS
-├── Travailler sur un script          (si ≥ 1 produit REGISTERED) — action d'abord, script ensuite
-├── Nouveau / importer
-├── Qualité / publication             (si ≥ 1 produit)
+├── Développement                     — action d'abord, script ensuite (Nouveau script et Importer sans script)
+├── Recherche / laboratoire           — action d'abord, puis le script, l'expérience ou l'archive
+├── Qualité / publication             (si ≥ 1 produit REGISTERED)
 └── Maintenance / configuration
 ```
 
-## Travailler sur un script → action → script
+Quatre familles décidées par le titulaire le 2026-11-30 (lot J) ; elles remplacent « Travailler sur un script » et « Nouveau / importer ». Revue et audit approfondi sont rangés dans Qualité / publication, la recherche documentaire dans Recherche / laboratoire.
+
+## Développement → action → script
 
 ```text
-Écran 1 : Développer / corriger · Documentation / tutoriel · Suite… · Retour
-Écran 2 : Recherche · Revue · Audit approfondi · Retour
+Écran 1 : Développer / corriger · Retrouver une décision ou un jugement · Suite… · Retour
+Écran 2 : Documentation / tutoriel · Nouveau script · Importer un script · Retour
 ```
-Puis le script : un seul REGISTERED → « Script : <slug> (<type>, <profil>) » affiché, options « Continuer avec ce script » · Retour ; plusieurs → « Choisir le script » (`script_screens` : quatre par écran, « Autres… », Retour). Routes : `pine-develop`, `pine-docs`, `pine-research`, `pine-review`, `pine-audit` (revue et audit sur demande explicite seulement ; documentation et tutoriel accessibles sans publication).
+Puis le script : un seul REGISTERED → « Script : <slug> (<type>, <profil>) » affiché, options « Continuer avec ce script » · Retour ; plusieurs → « Choisir le script » (`script_screens` : au plus quatre options par écran, « Autres… » et Retour compris — deux scripts par écran continué, jusqu'à trois sur le dernier). Routes : `pine-develop`, `pine-history` (lecture seule : aucune séance, aucun calcul), `pine-docs`. Sans script prêt, seules restent « Nouveau script » et « Importer un script » (les entrées masquées sont dans `hidden` avec leur raison).
 
-## Nouveau / importer
+« Développer / corriger » propose le suivi adapté au changement (inventaire d'impact) ; une séance de test local ne s'ouvre que sur le choix des données par le titulaire.
 
-```text
-├── Nouveau script          → type (Indicateur / Stratégie / Bibliothèque) → profil → récapitulatif → Démarrer / Modifier / Annuler → pine-new
-├── Importer un script      → pine-onboard (les .pine UNREGISTERED et les produits non prêts sont proposés directement)
-└── Retour
-```
+Nouveau script → type (Indicateur / Stratégie / Bibliothèque) → profil → récapitulatif → Démarrer / Modifier / Annuler → `pine-new`. Importer un script → `pine-onboard` (les .pine UNREGISTERED et les produits non prêts sont proposés directement).
 
 Écran profil (indicator / strategy) :
 ```text
@@ -44,13 +42,24 @@ Puis le script : un seul REGISTERED → « Script : <slug> (<type>, <profil>) »
 ```
 Library : profil dérivé (FREE à source public, règle TradingView) — confirmation à deux options (Continuer / Retour). Le scanner rejette toute autre combinaison si elle est injectée autrement.
 
+## Recherche / laboratoire
+
+```text
+Écran 1 : Recherche documentaire · Préparer une expérience · Relire une expérience archivée · Retour
+```
+- Recherche documentaire → le script → `pine-research`.
+- Préparer une expérience → « Choisir l'expérience » (`experiment_screens` : libellé des deux versions, question en description, budget prévu et plafond) → `pine-local-test`, `local-test experiment plan --name <name>`. Le parcours s'arrête au plan : rien n'est calculé avant la confirmation explicite du titulaire.
+- Relire une expérience archivée → « Choisir l'expérience archivée » (`archive_screens` : libellé et date d'archivage, première phrase du résumé archivé en description) → `pine-local-test`, `local-test experiment archived --name <name> --experiment <id>`. Aucun programme lancé ; l'identifiant vient du nœud choisi.
+- Entrée masquée sans définition (`no_experiment`) ou sans archive (`no_archive`), avec sa raison dans `hidden`.
+
 ## Qualité / publication
 
 ```text
 Écran 1 : Test local (PineTS) · Validation TradingView · Suite… · Retour
-Écran 2 : Licence et conditions d'utilisation · Préparer une publication · Export GitHub · Retour
+Écran 2 : Revue · Audit approfondi · Suite… · Retour
+Écran 3 : Licence et conditions d'utilisation · Préparer une publication · Export GitHub · Retour
 ```
-Chaque entrée demande ensuite le script (même règle que ci-dessus). Test local PineTS et validation TradingView restent deux couches distinctes (l'un ne vaut jamais l'autre). « Licence et conditions d'utilisation » (`pine-license`) : consulter, compléter, prévisualiser, puis enregistrer et générer sur choix explicite ; indépendant de la publication (aucun contrôle de release, aucune revue, ni PineTS ni TradingView). « Préparer une publication » ne publie rien ; les informations de licence ou de publication manquantes sont signalées et bloquent seulement la finalisation concernée. « Export GitHub » : consulter, préparer et prévisualiser sont toujours possibles ; l'envoi reste soumis à une autorisation explicite sur un plan précis.
+Chaque entrée demande ensuite le script (même règle que ci-dessus). Test local PineTS et validation TradingView restent deux couches distinctes (l'un ne vaut jamais l'autre). Revue et audit approfondi : sur demande explicite seulement, quel que soit le profil d'accompagnement. « Licence et conditions d'utilisation » (`pine-license`) : consulter, compléter, prévisualiser, puis enregistrer et générer sur choix explicite ; indépendant de la publication (aucun contrôle de release, aucune revue, ni PineTS ni TradingView). « Préparer une publication » ne publie rien ; les informations de licence ou de publication manquantes sont signalées et bloquent seulement la finalisation concernée. « Export GitHub » : consulter, préparer et prévisualiser sont toujours possibles ; l'envoi reste soumis à une autorisation explicite sur un plan précis.
 
 ## Maintenance / configuration
 
@@ -61,18 +70,19 @@ Chaque entrée demande ensuite le script (même règle que ci-dessus). Test loca
 
 Outils et mises à jour (sous-menu généré, 2026-11-08) :
 ```text
-Écran 1 : PineTS · Mettre à jour Pine-Workspace · Retour
+Écran 1 : PineTS · Vela (graphique du navigateur) · Mettre à jour Pine-Workspace · Retour
 ```
-« PineTS » → `pine-tools` ; « Mettre à jour Pine-Workspace » → `pws-update` : deux gestions distinctes dans le même sous-menu.
+« PineTS » → `pine-tools` ; « Vela (graphique du navigateur) » → `vela-tools` ; « Mettre à jour Pine-Workspace » → `pws-update` : des gestions distinctes dans le même sous-menu. L'entrée Vela n'apparaît que si l'installation contient le composant optionnel du graphique du navigateur (`vela_state` de `session-status` : `ready`, ou `no-deps` quand ses dépendances ne sont pas encore installées) ; sans ce composant (`absent`), l'écran se réduit à « PineTS · Mettre à jour Pine-Workspace · Retour ».
 
-Configuration (six réglages, trois écrans, Retour sur chacun) :
+Configuration (sept réglages, trois écrans, Retour sur chacun) :
 ```text
-Écran 1 : Langue · Identité du titulaire · Suite… · Retour
-Écran 2 : Profil par défaut · Mode TradingView · Suite… · Retour
-Écran 3 : Destinations GitHub · Entretien au lancement · Retour
+Écran 1 : Langue · Profil d'accompagnement · Suite… · Retour
+Écran 2 : Identité du titulaire · Profil par défaut · Suite… · Retour
+Écran 3 : Mode TradingView · Destinations GitHub · Entretien au lancement · Retour
 ```
 
 - Langue : valeur actuelle nommée (« Français » / « English », jamais le seul code) ; autre langue + « Conserver « Français » (Retour) ». Route : `config set language <code>`.
+- Profil d'accompagnement : Essential / Adaptive (par défaut) / Deep Engineering, chaque choix avec sa description (`config set assistance_profile essential|adaptive|deep-engineering`). Il change ce que Claude Code explique et propose, jamais les budgets, les confirmations, les protections ni les règles TradingView ; une revue ou un audit reste soumis à une demande explicite.
 - Identité du titulaire : nom et alias actuels ; modification saisie conversationnellement (`config set identity.copyright_holder "…"`, `identity.header_aliases …`).
 - Profil par défaut : FREE / PRIVATE / COMMERCIAL (`config set identity.default_profile <profil>`).
 - Mode TradingView : mode courant (configuration) ; l'autre mode + Conserver (Retour) ; mutation seulement sur choix explicite du titulaire via `python3 -m tools.pws_workspace tv-mode <mode>` ; `manual` reste le défaut, `chrome-experimental` reste explicitement optionnel.

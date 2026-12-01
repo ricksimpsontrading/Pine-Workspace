@@ -128,9 +128,9 @@ class TestDistribution(unittest.TestCase):
         for ordinary in ("the agent `pws-pine-cartographer` is read-only", "Agent tool", "an AGENT reads",
                          "`.claude/agents/pws-pine-reviewer.md`", "user-agent header", "subagent / agents"):
             self.assertEqual(self._scan(pats, ordinary + "\n"), [], ordinary)
-        # a simulated environment (Path.home patched for this test only) gives the same patterns
+        # a simulated environment (the account database patched for this test only) gives the same patterns
         from unittest import mock
-        with mock.patch.object(Path, "home", return_value=Path("/" + "home") / "agent"):
+        with mock.patch("pwd.getpwuid", return_value=mock.Mock(pw_name="agent")):
             derived = distribution.personal_patterns(root)
         self.assertEqual([(f, p.pattern) for f, p in derived], [(f, p.pattern) for f, p in pats])
 

@@ -93,6 +93,8 @@ CATALOGUE = {
                                "fr": "Provenance : paquet local — intégrité vérifiée hors ligne (manifeste et empreinte de chaque fichier) ; origine non vérifiée en ligne."},
     "pwsg.plan.files": {"en": "{changed} core file(s) added or updated, {retired} retired.",
                         "fr": "{changed} fichier(s) du cœur ajouté(s) ou mis à jour, {retired} retiré(s)."},
+    "pwsg.plan.same_version": {"en": "Same version number {version} as this installation, but {n} core file(s) differ: the notes shown describe the installed version {version}, not this content. Package built from commit {commit} on {built}.",
+                               "fr": "Même numéro de version {version} que cette installation, mais {n} fichier(s) du cœur diffèrent : les notes affichées décrivent la version installée {version}, pas ce contenu. Paquet construit depuis le commit {commit} le {built}."},
     "pwsg.plan.migrations": {"en": "Data migrations that may apply (decided by the new code, only if due): {ids}.",
                              "fr": "Migrations de données pouvant s'appliquer (décidées par le nouveau code, seulement si elles sont dues) : {ids}."},
     "pwsg.plan.migrations_undeclared": {"en": "The package does not declare its migrations: any due migration will stop the path after the code.",

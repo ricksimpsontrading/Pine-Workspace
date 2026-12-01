@@ -11,6 +11,123 @@ doctor). A published version is never replaced silently: a corrected delivery ge
 Each entry lists what changed and the limits that remain, so that the guided update path can show
 them before anything is applied.
 
+## [3.0.0] — Assisted development at the terminal: impact, judgements, decisions, experiments (prepared 2026-12-01)
+
+### What this version is
+
+The first version of the assisted development environment at the terminal (ADE). Around a change to
+a Pine script, PWS now predicts the impact before the result, compares the result with the previous
+one, records Claude Code's reasoned judgement and the holder's decisions with their evidence, runs
+declared experiments only after confirmation, and rereads their archives without computing. The
+`/pws` menu is reorganized into four families, action first, and three assistance profiles change
+what is explained, never what is checked. It is a major version because the menu changed and
+several commands now refuse what 2.3.0 accepted (see "Changed — stricter by default"). Existing
+data stay readable: no data migration other than the usual recording of the version (m004). The
+PineTS adapter (`tools/pine_exec`), PineTS 0.13.1, Vela 0.10.15 and vela-ui 0.4.4 are unchanged.
+
+### Added — predict, compare, judge
+
+- `local-test impact` (static, no computation): for each output of the saved revision, `may-change`,
+  `stays-identical` or `uncertain`, with the chain of definitions that justifies it and `change_kind`
+  (`values`, chart `placement` such as `offset` / `overlay` / `scale`, or `not-followed`). User
+  functions, methods resolved by the declared type of their receiver, arrays modified through a
+  parameter, outputs bound to a variable, the order of statements, every price argument of
+  `plotcandle` / `plotbar` and the declaration arguments are followed; strategy states
+  (`strategy.equity` …) and object collections (`label.all` …) are reported as not followed.
+- `local-test next`: tells a value present in one run only from a difference between two defined
+  values, names an output announced unchanged that differs (first established divergence), reviews
+  objects or styles that changed without being announced, and refuses to compare runs that are not
+  comparable.
+- `local-test judge --cite` / `judgements [--slug]`: Claude Code's EXPECTED / UNEXPECTED / UNRESOLVED
+  verdict per output, recorded with a structured basis (expectation, impact, two runs, cited bars and
+  source lines bound to their revision) and rechecked when reread; a cited fact that cannot show the
+  judged change is said to be not probative. Free texts are not returned by the reading.
+- `decision propose | record | list [--symbol]`: the holder's decisions per product in
+  `DECISIONS.md`, written only after confirmation of the exact text, resting on judgements whose
+  evidence state is shown at proposal and checked again at recording; a decision can be found from a
+  Pine symbol through the source lines its judgements cite.
+- `local-test trace` and `objects`: which Pine call produced a series, and the final state of drawing
+  objects, from one run's own files; `local-test status` gives the session's cost.
+
+### Added — experiments and archives
+
+- `local-test experiment plan | run | status | result | archived | list` with the `ema-spread` and
+  `two-closes` laboratory experiments: frozen plan, budget and confirmation before any computation,
+  resumable runs, a reserved part, an archive under `docs/research/experiments/` reread without
+  computing. A conclusion whose reports no longer match is shown as recorded, not verified now.
+- `local-test replay`: the position of a line at the close of a chosen bar (prefix replay), within a
+  declared budget.
+
+### Changed — menu and profiles
+
+- `/pws` has four families, action first: Development (develop / fix, recall a decision or a
+  judgement, documentation, new script, import), Research / laboratory (documentary research,
+  prepare an experiment, read an archived experiment), Quality / publication (local test,
+  TradingView validation, review, deep audit, licence and terms, publication, GitHub export) and
+  Maintenance / configuration (diagnostic, detailed state, configuration, tools and updates, archives).
+- `pine-history` recalls a decision or a judgement read-only, without a session or a computation.
+- Assistance profiles Essential, Adaptive (default) and Deep Engineering (`assistance_profile` in
+  `pws.config.json`, optional): they change presentation only, never budgets, confirmations,
+  protections or verification levels.
+
+### Changed — stricter by default
+
+- `build-distribution` refuses to ship shipped files whose content is not committed (`--allow-dirty`
+  for a local test build, with a warning).
+- `github export-plan` checks every retained file for personal data (home paths, Claude Code session
+  folders, temporary folders, e-mail addresses other than the configured identity): such a file is
+  excluded with its reason, and an original legal document refuses the plan. A PRIVATE or COMMERCIAL
+  product whose source is declared public is not exported to a public destination without
+  `--confirm-public-source`. The preview shows the identity of the export commit.
+- `install.py` keeps a record pointing to another existing installation unless `--replace-record`
+  is given; `--no-record` writes none; `XDG_CONFIG_HOME` is honoured.
+
+### Fixed
+
+- Local test session: a stale `watch.pid` never designates another program and is never signalled;
+  one follow-up per work target and one computation per save; an interrupted computation is reported
+  and computed again; a session copied or moved with its workspace uses the files of that workspace
+  or says why it cannot resume; a result recorded by an earlier version gets the newest comparable
+  earlier result as reference instead of "no earlier result"; a bar outside the data is refused.
+- Experiments: an archive interrupted while written is completed on resume; `run.lock` is a system
+  lock; attempt folders left by an interruption no longer block.
+- Decisions and judgements: function-local symbols, superseded judgements, lines shifted between
+  revisions, runs with a missing file (incomplete), expectations declared against another reference,
+  atomic writing of `DECISIONS.md`.
+- The npm cache and logs of component preparation stay inside the installation; a missing engine
+  fills `error` with the repair `npm ci --ignore-scripts`; an update package with the same version
+  number but different content is announced as such.
+- Licensing documents cite `tools/pine_exec/graphics.mjs` (AGPL-3.0-only) and record Vela's
+  attribution requirement; every Python source carries its SPDX identifier.
+
+### Updating from 2.3.0
+
+`/pws → Maintenance / configuration → Tools and updates → Update Pine-Workspace`, or
+`python3 -m tools.pws_workspace update guide --stage prepare --package pine-workspace-3.0.0.zip`
+then `update guide --stage apply --plan-file <plan> --yes`. The update keeps scripts, settings,
+sessions, runs, judgements, decisions and archives; the only migration step is m004 (version
+record). A local test session recorded by 2.3.0 is reread as it is. Rollback: `upgrade --rollback
+<stamp>` (see `docs/architecture/MIGRATION.md`).
+
+### Limits that remain
+
+- Impact, `next`, judgements and the local test session are advisory and EXPERIMENTAL where marked;
+  the impact analysis is static: "may change" never means "will change", and its answers on the
+  cases it now treats as uncertain were not measured with PineTS. A PineTS result is never a
+  TradingView validation; CURRENT never means GATING.
+- Vela's attribution was observed once in Google Chrome on macOS: the built-in mark is visible on the
+  chart page, and an exported PNG shows the logomark only, without the name or a link; Safari was not
+  observed. See `THIRD_PARTY_NOTICES.md` for the attribution requirement and the open questions. The legal scope
+  of the boundary between the Apache-2.0 core and the AGPL-3.0-only adapter remains unresolved.
+- The guided PineTS update still uses npm's default cache (`~/.npm`).
+- macOS is the verified platform; Linux and Windows are not verified.
+- The limits listed for 2.3.0 still apply.
+
+### Licence
+
+Unchanged: Apache License 2.0 for the core, GNU AGPL v3 only for the PineTS thin adapter; PineTS,
+Vela and vela-ui under their own licences (`THIRD_PARTY_NOTICES.md`).
+
 ## [2.3.0] — Local tests with a browser chart, PineTS 0.13.1, adaptive local test loop (prepared 2026-11-27)
 
 ### What this version is

@@ -1,0 +1,12 @@
+//@version=6
+indicator("Demo EMA Spread 10/30, two closes")
+// Side of each close: +1 above zero, -1 below, 0 for zero or an absent value (warm-up).
+spread = ta.ema(close, 10) - ta.ema(close, 30)
+side = spread > 0 ? 1 : spread < 0 ? -1 : 0
+// State: 0 until the first position; it takes a side only after two consecutive closes on that side.
+var int previousSide = 0
+var int state = 0
+if side != 0 and side == previousSide and side != state
+    state := side
+previousSide := side
+plot(state, title = "State")

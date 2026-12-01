@@ -9,12 +9,25 @@ products (`scripts/`), `docs/maintenance/` (reports, archives, evidence),
 `.claude/settings.local.json`), bootstrap/corrective evidence of the
 personal installation, `node_modules`, lock files, macOS artefacts.
 
-After the copy, the tree is scanned for personal data in three distinct
-families: personal absolute paths of any account, explicit traces of the
-account running the build (only in personal contexts — never the bare word,
-so a common account name does not flag ordinary mentions of that word), and
-the identity configured in the workspace. A hit is reported (the build is
-marked `clean: False`) rather than silently shipped.
+After the copy, the tree is scanned for personal data: personal absolute
+paths of any account, Claude Code session paths (`-Users-<account>-…`,
+`/tmp/claude-<uid>/`), macOS per-user temporary folders (`/var/folders/…`,
+`/private/var/folders/…`), e-mail addresses (reserved documentation domains
+and transport forms such as `git@github.com:` excepted), explicit traces of
+the account running the build (only in personal contexts — never the bare
+word, so a common account name does not flag ordinary mentions of that
+word), and the identity configured in the workspace. The account is the
+login name of the process owner in the system account database, not the
+name of the HOME folder (HOME can point anywhere). A hit is reported (the
+build is marked `clean: False`) rather than silently shipped. The same
+patterns, without the configured identity, judge every file of a GitHub
+export plan (github.py).
+
+Uncommitted content: the tree is built from the working tree. The result
+lists the shipped files whose content differs from the last commit
+(`uncommitted_shipped`, with a warning); with `require_committed` (the CLI
+default; `--allow-dirty` lifts it for a local test build) such a build is
+refused before anything is written.
 
 Target safety (corrected 2026-11-13, audit A-01): the target is CLASSIFIED
 before anything is written or deleted. It must be a new or empty folder, or a
@@ -132,11 +145,27 @@ ATTRIBUTION_ALLOWED = {"NOTICE", "LICENSE", "THIRD_PARTY_NOTICES.md"}
 #    every ordinary mention of that word in code or documentation into a leak.
 # 3. the identity deliberately configured in THIS workspace (copyright holder,
 #    aliases, compact variants): distinctive by choice, searched anywhere.
+# 4. locations that name an account or a session: Claude Code session paths and
+#    the per-user temporary folders of macOS (LOCATION_PATTERNS).
+# 5. e-mail addresses (EmailPattern), reserved documentation domains excepted.
 PATH_PATTERNS = (
     ("personal-path", r"/Users/[A-Za-z0-9._-]+/"),
     ("personal-path", r"/home/[A-Za-z0-9._-]+/"),
     ("personal-path", r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\"),
 )
+# Claude Code session folders encode the project path with « - » for each separator
+# (`~/.claude/projects/-Users-<account>-…`, `/tmp/claude-<uid>/-Users-<account>-…/`), and the
+# per-user temporary folders of macOS (`$TMPDIR`) live under /var/folders (/private/var/folders)
+LOCATION_PATTERNS = (
+    ("session-path", r"(?<![A-Za-z0-9])-(?:Users|home)-[A-Za-z0-9._]+-"),
+    ("session-path", r"/(?:private/)?tmp/claude-[0-9]+/"),
+    ("temp-path", r"(?:/private)?/var/folders/[A-Za-z0-9_+-]+/"),
+)
+EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9][A-Za-z0-9._+-]*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*"
+                      r"\.[A-Za-z]{2,}\b")
+# domains reserved for documentation and tests (RFC 2606, RFC 6761): never anyone's mailbox
+RESERVED_EMAIL_DOMAINS = ("example.com", "example.net", "example.org")
+RESERVED_EMAIL_TLDS = ("example", "invalid", "test", "localhost")
 ACCOUNT_CONTEXTS = (
     r"[/\\]{a}(?=[/\\\s\"'`),;:]|$)",          # complete path component: …/<account>/ or …/<account>
     r"~{a}(?=[/\\\s\"'`),;:]|$)",                # home shorthand: ~<account>
@@ -147,25 +176,102 @@ MIN_ACCOUNT_LEN = 3
 
 
 def system_account():
-    """Name of the account running the build (never a personal literal here)."""
+    """Login name of the account running the build, from the system account
+    database (the owner of the process) — never the name of the HOME folder,
+    which an overridden HOME makes arbitrary. Falls back to the login name the
+    environment reports, then to the HOME folder name, where no account
+    database exists. Never a personal literal here."""
+    try:
+        import pwd
+        name = pwd.getpwuid(os.getuid()).pw_name
+        if name:
+            return name
+    except (ImportError, KeyError, AttributeError, OSError):
+        pass
+    try:
+        import getpass
+        name = getpass.getuser()
+        if name:
+            return name
+    except Exception:  # noqa: BLE001 — getpass raises various errors where no login name is known
+        pass
     return Path.home().name
 
 
-def personal_patterns(root, account=None):
-    """(family, regex) patterns that must not appear in a distribution, in the
-    three families described above. `account` is the system account name to
-    look for in personal contexts (default: the account running the build —
+class EmailPattern:
+    """E-mail addresses as personal data, with the same `search`/`pattern`
+    interface as a compiled regex. Not a hit: an address of a reserved
+    documentation domain (or whose user part is such a name, as in a crafted
+    URL of a test), an address listed in `allowed` (compared without
+    case), the user part of a URL (`scheme://user[:password]@host`) or of a
+    git transport (`git@host…`, `user@host:path`)."""
+
+    def __init__(self, allowed=()):
+        self.allowed = {a.strip().casefold() for a in allowed if isinstance(a, str) and a.strip()}
+        self.pattern = EMAIL_RE.pattern
+
+    @staticmethod
+    def reserved(domain):
+        d = domain.casefold()
+        return d in RESERVED_EMAIL_DOMAINS or any(d.endswith("." + r) for r in RESERVED_EMAIL_DOMAINS) \
+            or d.rsplit(".", 1)[-1] in RESERVED_EMAIL_TLDS
+
+    @staticmethod
+    def reserved_host(name):
+        """A user part that is itself a reserved host name (`attacker.invalid`): never a mailbox's user part.
+        `.test` is left out here: `qa.test` is an ordinary user part."""
+        d = name.casefold()
+        return "." in d and (d in RESERVED_EMAIL_DOMAINS
+                             or d.rsplit(".", 1)[-1] in ("example", "invalid", "localhost"))
+
+    def search(self, text):
+        for m in EMAIL_RE.finditer(text):
+            local, _, domain = m.group(0).partition("@")
+            before, after = text[max(0, m.start() - 200):m.start()], text[m.end():m.end() + 1]
+            # a reserved name on either side is a crafted host or test string, never a mailbox
+            if self.reserved(domain) or self.reserved_host(local) or m.group(0).casefold() in self.allowed:
+                continue
+            if re.search(r"://[^\s/]*$", before) or local.casefold() == "git" \
+                    or (after == ":" and not text[m.end() + 1:m.end() + 2].isspace()):
+                continue
+            return m
+        return None
+
+
+def emails_in(values):
+    """E-mail addresses found in some texts (e.g. the contact the holder recorded)."""
+    out = set()
+    for v in values:
+        if isinstance(v, str):
+            out |= {m.group(0) for m in EMAIL_RE.finditer(v)}
+    return out
+
+
+def personal_patterns(root, account=None, identity=True, allowed_emails=()):
+    """(family, pattern) pairs that must not appear in a distribution, in the
+    families described above. `account` is the system account name to look
+    for in personal contexts (default: the account running the build —
     injectable so tests simulate a deterministic environment instead of
     depending on the real user name); the configured identity comes from
-    `pws.config.json` of `root`. This module never carries a personal literal."""
+    `pws.config.json` of `root` (left out with `identity=False`: a product
+    legitimately names its holder; an e-mail address of that identity is then
+    allowed). `allowed_emails` are addresses the holder deliberately
+    publishes. This module never carries a personal literal."""
     from . import config
-    pats = [(family, re.compile(rx)) for family, rx in PATH_PATTERNS]
+    pats = [(family, re.compile(rx)) for family, rx in PATH_PATTERNS + LOCATION_PATTERNS]
     user = system_account() if account is None else account
     if isinstance(user, str) and len(user.strip()) >= MIN_ACCOUNT_LEN:
         a = re.escape(user.strip())
         pats += [("account-trace", re.compile(rx.format(a=a), re.I | re.M)) for rx in ACCOUNT_CONTEXTS]
     ident = config.identity(root)
-    for mark in [ident.get("copyright_holder")] + list(ident.get("header_aliases") or []):
+    marks = [ident.get("copyright_holder")] + list(ident.get("header_aliases") or [])
+    allowed = set(allowed_emails or ())
+    if not identity:
+        allowed |= emails_in(marks)
+    pats.append(("email", EmailPattern(allowed)))
+    if not identity:
+        return pats
+    for mark in marks:
         if isinstance(mark, str) and len(mark.strip()) > 2:
             m = mark.strip()
             # case-insensitive (audit I-04): the holder's mark in capitals is the same mark
@@ -369,6 +475,41 @@ def _tracked_files(root):
     return {p.decode("utf-8", "surrogateescape") for p in out.stdout.split(b"\0") if p}
 
 
+def _uncommitted_tracked(root):
+    """Tracked files whose working-tree content differs from the last commit
+    (modified, staged, deleted, renamed — untracked files excluded: they are
+    never shipped), as posix relative paths; None when Git cannot tell."""
+    import subprocess
+    try:
+        out = subprocess.run(["git", "-C", str(root), "status", "--porcelain=v1", "-z", "--untracked-files=no"],
+                             capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    paths, entries = set(), out.stdout.split(b"\0")
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        paths.add(entry[3:].decode("utf-8", "surrogateescape"))
+        if entry[:1] in (b"R", b"C") or entry[1:2] in (b"R", b"C"):
+            i += 1          # the original path of a rename or copy follows
+    return paths
+
+
+def _shipped_source(rel, dir_map):
+    """True when the source path `rel` is shipped by FILE_MAP or by a folder of `dir_map`."""
+    if any(rel == src for src, _ in FILE_MAP):
+        return True
+    parts = rel.split("/")
+    if any(part in SKIP_NAMES for part in parts) or rel.endswith(SKIP_SUFFIXES):
+        return False
+    return any(rel.startswith(src + "/") for src, _ in dir_map)
+
+
 def _without_official_references(text):
     """The exact reference to the official repository of the core (its slug,
     therefore every URL that contains it) is public by definition and is
@@ -393,22 +534,33 @@ def scan_personal(tree, patterns):
             text = _without_official_references(p.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
             continue
-        for family, rx in items:
-            m = rx.search(text)
-            if m:
-                hits.append({"path": str(p.relative_to(tree)), "family": family,
-                             "pattern": rx.pattern, "sample": m.group(0)})
-                break
+        hit = personal_hit(text, items)
+        if hit:
+            hits.append(dict(hit, path=str(p.relative_to(tree))))
     return hits
 
 
-def build(root, target, force=False, account=None, optional=()):
+def personal_hit(text, patterns):
+    """First personal-data match of `text` for (family, pattern) pairs, in
+    their order: {family, pattern, sample, line}, else None."""
+    for family, rx in patterns:
+        m = rx.search(text)
+        if m:
+            return {"family": family, "pattern": rx.pattern, "sample": m.group(0),
+                    "line": text.count("\n", 0, m.start()) + 1}
+    return None
+
+
+def build(root, target, force=False, account=None, optional=(), require_committed=False):
     """Build the distribution into `target`. `account` overrides the system
     account name used by the personal-data scan (tests: simulated environment).
     The target is classified before anything is written or deleted; a genuine
     previous build is replaced only with `force`, by building beside it and
     swapping (the old tree is removed after a second check). `optional` names
-    OPTIONAL_DIRS components to ship as well (default: none)."""
+    OPTIONAL_DIRS components to ship as well (default: none). Shipped files
+    whose content differs from the last commit are listed
+    (`uncommitted_shipped`) with a warning; with `require_committed` (the
+    CLI's default) the build is then refused before anything is written."""
     root = Path(root)
     optional = set(optional or ())
     optional |= {r for o in list(optional) for r in OPTIONAL_REQUIRES.get(o, ())}
@@ -433,6 +585,18 @@ def build(root, target, force=False, account=None, optional=()):
     if unshipped:
         return {"ok": False, "clean": False, "target": str(target), "target_kind": kind,
                 "error": "core files not tracked by Git: %s — commit them first" % ", ".join(unshipped)}
+    changed = _uncommitted_tracked(root) if tracked is not None else None
+    uncommitted = sorted(p for p in (changed or ()) if _shipped_source(p, dir_map))
+    dirty_warning = None
+    if uncommitted:
+        dirty_warning = ("%d shipped file(s) differ from the last commit (%s%s): the tree holds their uncommitted "
+                         "working-tree content, not the content of source_commit"
+                         % (len(uncommitted), ", ".join(uncommitted[:5]), ", …" if len(uncommitted) > 5 else ""))
+        if require_committed:
+            return {"ok": False, "clean": False, "target": str(target), "target_kind": kind,
+                    "uncommitted_shipped": uncommitted, "warnings": [dirty_warning],
+                    "error": "%s — refused, nothing written: commit or set aside these changes first (or pass "
+                             "--allow-dirty for a local test build, never published)" % dirty_warning}
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     work = target if kind != "previous-build" else target.parent / (".%s.pws-build-%s" % (target.name, stamp))
     work.mkdir(parents=True, exist_ok=True)
@@ -456,6 +620,7 @@ def build(root, target, force=False, account=None, optional=()):
     marker = write_marker(work, version.WORKSPACE_VERSION, extra={
         "source_commit": git.get("commit"),
         "source_dirty": git.get("dirty"),
+        "uncommitted_shipped": uncommitted,
         "personal_pattern_hits": hits,
         "optional_components": list(optional),
     })
@@ -463,6 +628,8 @@ def build(root, target, force=False, account=None, optional=()):
               "target_kind": kind, "files": len(marker["files"]), "leaked": leaked,
               "personal_pattern_hits": hits, "untracked_not_shipped": sorted(untracked),
               "optional_components": list(optional),
+              "source_commit": git.get("commit"), "source_dirty": git.get("dirty"),
+              "uncommitted_shipped": uncommitted, "warnings": [dirty_warning] if dirty_warning else [],
               "marker": str(target / MARKER)}
     if kind == "previous-build":
         # swap: the new tree is complete and verified; the old one is re-checked before removal

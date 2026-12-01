@@ -45,6 +45,25 @@ Details (hardened after the audit of 2026-11-12):
     copy of one of them or reproduces three of its code lines, it never goes
     to a public destination (excluded, with a warning) and, towards a private
     destination, it is closed content (I-06 check below);
+  - personal data (every destination): every file the plan would retain is
+    scanned with the personal-data patterns of the distribution builder
+    (distribution.personal_patterns, the configured identity left out: a
+    product names its holder) — personal absolute paths, Claude Code session
+    paths, macOS temporary folders, traces of the system account, e-mail
+    addresses (reserved documentation domains, an address of the configured
+    identity and the contact recorded in release/eula-fields.json excepted;
+    the closed-code fingerprint is compared without whitespace). A hit
+    EXCLUDES that file, with the family and the line in the reason and a
+    warning (the plan keeps the other files, as for a draft); for a declared
+    original legal document the plan is refused (never an incomplete set).
+    The e-mail family does not judge the original legal documents nor the
+    source of an imported licence (attributions kept verbatim). The
+    destination's own `github.com/<owner>` reference is not a hit;
+  - the profile and the visibility of the source agree: a PRIVATE or
+    COMMERCIAL product whose source is declared public is not sent to a
+    public destination without the holder's explicit confirmation
+    (`--confirm-public-source`, recorded in the plan; without it the plan is
+    refused with the reason, shown in `public_source_confirmation`);
   - two exported files never share a target name (compared without case,
     as on the holder's file system): the plan is refused;
   - an imported script (licence `origin` imported) travels with its original
@@ -173,7 +192,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from . import config, core, licensing, profiles, scan
+from . import config, core, distribution, licensing, profiles, scan
 
 EXPORT_REL = core.RUNTIME_REL / "github-export"
 CLONES_DIRNAME = "clones"
@@ -216,6 +235,9 @@ PINE_MARKERS = (
 )
 MIN_CODE_LINE = 16          # shorter lines (or comments) are not a fingerprint of a source
 OTHER_SOURCE_MIN_LINES = 3  # lines of ANOTHER product's closed source that make a document a copy
+# profiles whose default keeps the source closed: a public source there is confirmed before a public export
+CLOSED_SOURCE_PROFILES = ("PRIVATE", "COMMERCIAL")
+NOREPLY_EMAIL_SUFFIX = "@users.noreply.github.com"
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 DEST_KEYS = ("name", "repo", "visibility", "branch", "path_prefix", "url", "clone_url")
 DRAFT_MARKER = licensing.DRAFT_MARKER
@@ -581,14 +603,21 @@ def _draft_reason(path, keys=None):
 
 
 def _code_lines(text):
-    """Fingerprint of a Pine source: whitespace-normalized code lines (not
-    comments) of at least MIN_CODE_LINE characters."""
+    """Fingerprint of a Pine source: its code lines (not comments) of at least
+    MIN_CODE_LINE characters once whitespace runs are collapsed, kept WITHOUT
+    any whitespace — a copy that adds or removes spaces is still the same
+    line. Compared with a document flattened the same way (_flat)."""
     out = set()
     for line in text.splitlines():
         norm = " ".join(line.split())
         if len(norm) >= MIN_CODE_LINE and not norm.startswith("//"):
-            out.add(norm)
+            out.add(_flat(norm))
     return out
+
+
+def _flat(text):
+    """A text without any whitespace (the form _code_lines fingerprints are compared in)."""
+    return "".join(text.split())
 
 
 def _closed_sources(root, products, own_slug):
@@ -613,7 +642,7 @@ def _pine_code_reason(text, data, own, others):
     """Why a document must not reach a PUBLIC destination, or None. `own` is
     (bytes, lines) of the product's closed source (None for a public
     source); `others` lists the other closed sources of the workspace."""
-    flat = " ".join(text.split())
+    flat = _flat(text)
     if own is not None:
         own_bytes, own_lines = own
         if own_bytes is not None and data == own_bytes:
@@ -630,6 +659,23 @@ def _pine_code_reason(text, data, own, others):
         if data == other_bytes or len(hits) >= OTHER_SOURCE_MIN_LINES:
             return "reproduces the closed source of product %r (%d code line(s))" % (slug, len(hits))
     return None
+
+
+def _personal_reason(text, patterns, owner=None, contacts=()):
+    """Why a text must not be exported because it carries personal data
+    (family and line of the first match), or None. The destination's own
+    `github.com/<owner>` reference is public by definition and the contact
+    addresses the holder recorded are published deliberately: neither is
+    judged."""
+    for address in contacts:
+        text = re.sub(re.escape(address), "<recorded-contact>", text, flags=re.I)
+    if owner:
+        text = re.sub(r"(?i)github\.com/%s(?![A-Za-z0-9_-])" % re.escape(owner), "github.com/<destination-owner>",
+                      text)
+    hit = distribution.personal_hit(text, patterns)
+    if hit is None:
+        return None
+    return "carries personal data (%s at line %d)" % (hit["family"], hit["line"])
 
 
 def _first_difference(a, b):
@@ -655,9 +701,12 @@ def _legal_text_reason(text, keys):
 
 # ---- plan --------------------------------------------------------------------
 
-def _compute_plan(root, slug, dest):
+def _compute_plan(root, slug, dest, confirm_public_source=False):
     """Pure computation of the export set (reads only). Returns (plan,
-    payload) where payload maps each target to the exact bytes checked."""
+    payload) where payload maps each target to the exact bytes checked.
+    `confirm_public_source` is the holder's explicit confirmation that the
+    public source of a PRIVATE or COMMERCIAL product goes to a public
+    destination."""
     root = Path(root)
     eff = _effective_destination(dest)
     products = scan.scan_workspace(root)["products"]
@@ -681,7 +730,14 @@ def _compute_plan(root, slug, dest):
     target_dir = (Path(prefix) / _ascii_slug_name(slug)) if prefix else Path(_ascii_slug_name(slug))
     keys = _template_keys(root)
     terms = lic.get("terms_ref")
+    imported = profiles.is_imported(lic)
+    contact, _ = licensing._eula_fields(pdir)
+    contacts = sorted(distribution.emails_in(contact.values()))
+    personal = distribution.personal_patterns(root, identity=False, allowed_emails=contacts)
+    personal_no_email = [(family, rx) for family, rx in personal if family != "email"]
+    owner = (eff.get("repo") or "").split("/")[0] or None
     included, excluded, warnings, payload = [], [], [], {}
+    personal_excluded = []
     renders = {}
 
     def render(kind):
@@ -733,6 +789,11 @@ def _compute_plan(root, slug, dest):
                                                                   "export waits" % state["problem"]})
         for rel, (data, text) in sorted(legal_payloads.items()):
             why = _legal_text_reason(text, keys)
+            if why is None:
+                personal_why = _personal_reason(text, personal_no_email, owner, contacts)
+                why = "it %s" % personal_why if personal_why else None
+                if personal_why:
+                    personal_excluded.append(rel)
             if why is None and public_dest:
                 leak = _pine_code_reason(text, data, own, others)
                 why = "%s — never exported to a public destination" % leak if leak else None
@@ -781,6 +842,13 @@ def _compute_plan(root, slug, dest):
                                                         "render the header again and paste it before export"
                                                         % residue})
                 warnings.append("source %s excluded: %s" % (rel, residue))
+                continue
+            personal_why = _personal_reason(text, personal_no_email if imported else personal, owner, contacts)
+            if personal_why:
+                excluded.append({"path": rel, "reason": "declared source %s — never exported; remove it from the "
+                                                        "source, then run export-plan again" % personal_why})
+                warnings.append("source %s excluded: it %s" % (rel, personal_why))
+                personal_excluded.append(rel)
                 continue
             # review RS-04: a public source judged like a document against the OTHER closed sources
             copied = _pine_code_reason(text, data, None, others) if visibility == "public" else None
@@ -849,6 +917,13 @@ def _compute_plan(root, slug, dest):
                 excluded.append({"path": rel, "reason": why})
                 warnings.append("%s excluded: %s" % (rel, why))
                 continue
+        personal_why = _personal_reason(text, personal, owner, contacts)
+        if personal_why:
+            excluded.append({"path": rel, "reason": "document %s — never exported; remove it from the document, "
+                                                    "then run export-plan again" % personal_why})
+            warnings.append("%s excluded: it %s" % (rel, personal_why))
+            personal_excluded.append(rel)
+            continue
         if public_dest:
             leak = _pine_code_reason(text, data, own, others)
             if leak:
@@ -872,12 +947,28 @@ def _compute_plan(root, slug, dest):
             "license": {k: lic.get(k) for k in ("id", "grant", "source_visibility", "publication",
                                                 "access", "terms_ref", "origin", "status", "documents")},
             "target_dir": target_dir.as_posix(), "included": included, "excluded": excluded,
-            "warnings": warnings, "staging": None, "never_exported": list(NEVER_EXPORTED)}
+            "warnings": warnings, "staging": None, "never_exported": list(NEVER_EXPORTED),
+            "personal_data_check": {"performed": True, "families": sorted({f for f, _ in personal}),
+                                    "excluded": sorted(personal_excluded)}}
+    if public_dest and visibility == "public" and product.get("profile") in CLOSED_SOURCE_PROFILES \
+            and any(i["role"] == "source" for i in included):
+        note = ("profile %s normally keeps its source closed, but license.source_visibility is 'public': the source "
+                "would be published on the PUBLIC destination %r" % (product.get("profile"), eff.get("name")))
+        plan["public_source_confirmation"] = {
+            "required": True, "confirmed": bool(confirm_public_source), "reason": note,
+            "how": "check the licence axes (`license confirm --slug %s`) or, if the source is really meant to be "
+                   "public, run export-plan again with --confirm-public-source" % slug}
+        warnings.append(note + (" — confirmed by the holder for this plan" if confirm_public_source else
+                                " — explicit confirmation required"))
+        if not confirm_public_source:
+            plan.update(ok=False, error="confirmation required: %s — check the licence axes or run export-plan "
+                                        "again with --confirm-public-source" % note)
     if collisions:
+        refusal = ("plan refused: several files would be exported under the same target name (%s) — rename or "
+                   "remove one of them, then run export-plan again"
+                   % "; ".join("%s ← %s" % (c["to"], " + ".join(c["from"])) for c in collisions))
         plan.update({"ok": False, "collisions": collisions,
-                     "error": "plan refused: several files would be exported under the same target name "
-                              "(%s) — rename or remove one of them, then run export-plan again"
-                              % "; ".join("%s ← %s" % (c["to"], " + ".join(c["from"])) for c in collisions)})
+                     "error": refusal if plan["ok"] else "%s; also %s" % (plan["error"], refusal)})
     if legal is not None:
         plan["legal_documents"] = {"declared": legal["declared"], "candidates": legal["candidates"],
                                    "undeclared": legal["undeclared"], "documents": legal["documents"],
@@ -913,12 +1004,12 @@ def _invalidate_plan_at(root, staging, reason):
     return {"staging": str(staging), "reason": reason}
 
 
-def export_plan(root, slug, dest_name):
+def export_plan(root, slug, dest_name, confirm_public_source=False):
     """Compute the allowed export set for a product and a destination; write
     the staging folder + PLAN.json. Read-only on the product, offline: when
     the plan carries closed content, it announces the check of the real
     GitHub repository made by export-diff and publish (never stored)."""
-    plan = _export_plan(root, slug, dest_name)
+    plan = _export_plan(root, slug, dest_name, confirm_public_source)
     if plan.get("ok") and plan.get("staging"):
         eff = plan["destination"]
         plan["destination_check"] = {
@@ -944,10 +1035,10 @@ def export_plan(root, slug, dest_name):
     return _redact(plan)
 
 
-def _export_plan(root, slug, dest_name):
+def _export_plan(root, slug, dest_name, confirm_public_source=False):
     root = Path(root)
     dest, err = _configured_destination(root, dest_name)
-    plan, payload = (_compute_plan(root, slug, dest) if dest is not None
+    plan, payload = (_compute_plan(root, slug, dest, confirm_public_source) if dest is not None
                      else ({"ok": False, "error": err}, {}))
     staging = _staging_dir(root, slug, dest_name) if core.is_safe_id(dest_name) else None
     if not plan.get("ok"):
@@ -1019,7 +1110,8 @@ def _revalidate(root, slug, dest_name):
         return None, {"ok": False, "error": "destination %r changed since the plan (%s) — %s"
                       % (dest_name, "; ".join(diffs), again),
                       "destination": eff, "plan_destination": plan["destination"]}
-    fresh, _ = _compute_plan(root, slug, dest)
+    confirmed = bool((plan.get("public_source_confirmation") or {}).get("confirmed"))
+    fresh, _ = _compute_plan(root, slug, dest, confirm_public_source=confirmed)
     if not fresh.get("ok"):
         return None, {"ok": False, "error": "the plan is stale: export-plan would now refuse (%s)"
                       % fresh.get("error"), "destination": eff}
@@ -1801,6 +1893,36 @@ def _commit_problem(cdir, before, files):
     return None
 
 
+def _commit_identity(cdir):
+    """Identity git will record as author and committer of the export commit
+    in this clone (environment and configuration applied, as git computes
+    it), whether an e-mail was set explicitly (otherwise git derives one from
+    the account and the host name), and a suggestion when the address is not
+    a GitHub noreply address: it becomes public with the commit."""
+    out = {}
+    for role, var in (("author", "GIT_AUTHOR_IDENT"), ("committer", "GIT_COMMITTER_IDENT")):
+        rc, val, _ = _run(["git", "-C", str(cdir), "var", var])
+        m = re.match(r"^(.*?) <([^>]*)>", val) if rc == 0 else None
+        out[role] = {"name": m.group(1), "email": m.group(2)} if m else None
+    rc, configured, _ = _run(["git", "-C", str(cdir), "config", "--get", "user.email"])
+    explicit = bool(configured) or any(os.environ.get(k) for k in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL",
+                                                                    "EMAIL"))
+    emails = [r["email"] for r in (out["author"], out["committer"]) if r]
+    noreply = bool(emails) and all(e.casefold().endswith(NOREPLY_EMAIL_SUFFIX) for e in emails)
+    out.update({"explicit": explicit, "noreply": noreply,
+                "note": "the name and e-mail address of the export commit become public with it on GitHub"})
+    if not emails:
+        out["suggestion"] = ("git has no usable identity in this clone: the commit would fail — set one yourself "
+                             "(`git -C <clone> config user.name …` and `user.email …`)")
+    elif not noreply:
+        out["suggestion"] = (("this address is %s: " % ("set explicitly" if explicit else
+                                                        "derived by git from the account and the host name"))
+                             + "to keep your e-mail address private, use your GitHub noreply address "
+                               "(<id>+<login>%s, shown in GitHub Settings → Emails) with `git -C <clone> config "
+                               "user.email …` before publishing" % NOREPLY_EMAIL_SUFFIX)
+    return out
+
+
 def _changes(cdir, included):
     changes = []
     for item in included:
@@ -1843,8 +1965,13 @@ def _diff(root, slug, dest_name):
             warnings.append("the repository already holds %s although this product's source is closed and the "
                             "destination public — check the repository content and its real visibility "
                             "(holder's act, outside this workflow)" % ", ".join(already))
+    identity = _commit_identity(cdir)
+    if identity.get("suggestion"):
+        shown = (identity.get("author") or {}).get("email")
+        warnings.append("commit identity%s — %s" % (" <%s>" % shown if shown else "", identity["suggestion"]))
     result = {"ok": True, "slug": slug, "destination": eff, "clone": info,
               "changes": _changes(cdir, plan["included"]), "excluded": plan["excluded"],
+              "commit_identity": identity,
               "warnings": warnings, "staging": str(ctx["staging"]), "plan_created_at": plan.get("created_at")}
     return result, ctx, info
 
@@ -1932,7 +2059,7 @@ def _publish(root, slug, dest_name, message, yes, gh_runner, repo_of_url):
     if not diff.get("ok"):
         return diff
     eff = diff["destination"]
-    base = {"destination": eff, "clone": info, "diff": diff}
+    base = {"destination": eff, "clone": info, "diff": diff, "commit_identity": diff.get("commit_identity")}
     if any(c["change"].startswith("REFUSED") for c in diff["changes"]):
         return dict(base, ok=False, error="refused path in the plan")
     if not any(c["change"] in ("added", "modified") for c in diff["changes"]):

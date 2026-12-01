@@ -288,7 +288,9 @@ class TestCli(unittest.TestCase):
         # the ready-to-send main-menu question: exact lines, blank line, French question
         self.assertEqual(b["question"], banner.MENU + "\n\nQue souhaitez-vous faire ?")
         self.assertEqual(b["question"].split("\n")[:5], banner.MENU.split("\n"))
-        expected = json.loads(json.dumps(menu.build_menu(session.session_status(self.root))))
+        from tools.pws_workspace import experiment
+        expected = json.loads(json.dumps(menu.build_menu(session.session_status(self.root),
+                                                         catalogue=experiment.catalogue(self.root, "fr"))))
         self.assertEqual(data, expected)                            # same actions, order, ids, routes, labels
         self.assertEqual(data["language"], "fr")
 
@@ -299,7 +301,7 @@ class TestCli(unittest.TestCase):
                     self.assertEqual(screen[-1]["label"], "Retour")
                     walk(screen)
         walk(data["top"])
-        self.assertEqual([t["id"] for t in data["top"]], ["work", "new", "quality", "maintenance"])
+        self.assertEqual([t["id"] for t in data["top"]], ["develop", "lab", "quality", "maintenance"])
 
     @unittest.skipUnless(HAVE_PTY, "pseudo-terminals unavailable on this platform")
     def test_pws_receives_the_same_fixed_banner_captured_or_in_a_terminal_of_any_width(self):

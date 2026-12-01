@@ -5,7 +5,8 @@ Vela (the browser chart that displays PWS results, tools/vela_view).
 
 `components prepare` is run by the installer and can be run again at any time to resume:
 - nothing global is installed: only `npm ci --ignore-scripts` from the shipped lockfiles, inside
-  tools/pine_exec and tools/vela_view (Node.js and npm must already be on the machine);
+  tools/pine_exec and tools/vela_view (Node.js and npm must already be on the machine); npm's cache and
+  logs go to .claude/runtime/npm-cache of the installation, never to the user's ~/.npm;
 - a component already ready is left as it is; scripts, configuration, runs and the work copy of a
   session are never touched;
 - PineTS is verified with the existing checks (pin, lockfile, registry integrity, installed artefact,
@@ -26,6 +27,7 @@ DEMO = Path(".claude") / "runtime" / "pine-local-test" / "datasets" / "lcg-7-500
 DEMO_SHA256 = "65bb3837349c878e427ddde6da3a6ba89c836878dcb19c8de1db1c8833f16b9b"
 DEMO_ARGS = ["gen", "--seed", "7", "--bars", "500", "--base-cents", "10000", "--vol-cents", "150"]
 RESUME = "python3 -m tools.pws_workspace components prepare"
+NPM_CACHE = Path(".claude") / "runtime" / "npm-cache"       # npm cache and logs (recreatable), inside the installation
 
 TEXT = {
     "node_missing": {"en": "Node.js and npm are needed for local tests and charts (not found: %s). Install Node.js "
@@ -69,7 +71,8 @@ def _run(cmd, cwd, timeout=900):
 
 
 def _npm_ci(root, rel, runner):
-    cmd = [shutil.which("npm") or "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+    cmd = [shutil.which("npm") or "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund",
+           "--cache", str(Path(root) / NPM_CACHE)]
     return (runner or _run)(cmd, Path(root) / rel)
 
 

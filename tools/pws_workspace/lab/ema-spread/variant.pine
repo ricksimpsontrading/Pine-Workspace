@@ -1,0 +1,3 @@
+//@version=6
+indicator("Demo EMA Spread 20/60")
+plot(ta.ema(close, 20) - ta.ema(close, 60), title = "Spread")

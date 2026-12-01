@@ -25,6 +25,9 @@ from . import core, i18n, version
 
 CONFIG_REL = Path("pws.config.json")
 PROFILES_FOR_DEFAULT = ("FREE", "PRIVATE", "COMMERCIAL")
+ASSISTANCE_PROFILES = ("essential", "adaptive", "deep-engineering")     # = assist.PROFILES
+# `assistance_profile` (J) is written only when the holder chooses it: absent means the default, said as such
+DEFAULT_ASSISTANCE_PROFILE = "adaptive"
 
 DEFAULTS = {
     "schema_version": version.CONFIG_SCHEMA_VERSION,
@@ -107,6 +110,9 @@ def validate(data):
     maint = data.get("maintenance")
     if not isinstance(maint, dict) or not isinstance(maint.get("startup_cleanup"), bool):
         problems.append("maintenance.startup_cleanup must be a boolean")
+    if "assistance_profile" in data and data.get("assistance_profile") not in ASSISTANCE_PROFILES:
+        problems.append("assistance_profile must be one of %s, got %r"
+                        % (list(ASSISTANCE_PROFILES), data.get("assistance_profile")))
     if not isinstance(data.get("migrations"), list):
         problems.append("migrations must be a list")
     wv = data.get("workspace_version")
@@ -244,6 +250,8 @@ def _typed_view(data):
         view["language"] = DEFAULTS["language"]
     if not isinstance(view.get("tv_validation_mode"), str):
         view["tv_validation_mode"] = DEFAULTS["tv_validation_mode"]
+    if view.get("assistance_profile") not in ASSISTANCE_PROFILES:
+        view["assistance_profile"] = DEFAULT_ASSISTANCE_PROFILE   # absent (never chosen) or invalid: the default
     return view
 
 
@@ -371,7 +379,7 @@ def set_value(root, dotted_key, value):
     allowed = {
         ("language",), ("tv_validation_mode",), ("identity", "copyright_holder"),
         ("identity", "header_aliases"), ("identity", "default_profile"),
-        ("maintenance", "startup_cleanup"),
+        ("maintenance", "startup_cleanup"), ("assistance_profile",),
     }
     if tuple(parts) not in allowed:
         return {"ok": False, "error": "key %r is not settable this way (allowed: %s)"

@@ -14,13 +14,33 @@ standard-index, import-register (ephemeral), pinets install/rollback/verify
 cleanup --execute / archives-*, license write / set-fields / confirm, build-distribution.
 """
 import argparse
+import importlib.util
 import json
 import sys
 from pathlib import Path
 
-from . import (banner, config, core, doctor, guard, i18n, licensing, local_test, maintenance,
-               menu, migration, scan, session, standard, tooling, tv_mode,
-               update, validation, version)
+from . import config, core, i18n, version
+
+
+def _lazy(name):
+    """The submodule `name` of this package, run on its first attribute access (importlib.util.LazyLoader): each
+    command pays only for the modules it uses. An already imported module is returned as it is."""
+    full = "%s.%s" % (__package__, name)
+    if full in sys.modules:
+        return sys.modules[full]
+    spec = importlib.util.find_spec(full)
+    spec.loader = importlib.util.LazyLoader(spec.loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[full] = mod
+    spec.loader.exec_module(mod)
+    setattr(sys.modules[__package__], name, mod)
+    return mod
+
+
+(banner, doctor, guard, licensing, local_test, maintenance, menu, migration, scan, session, standard, tooling, tv_mode,
+ update, validation) = (_lazy(n) for n in ("banner", "doctor", "guard", "licensing", "local_test", "maintenance", "menu",
+                                           "migration", "scan", "session", "standard", "tooling", "tv_mode", "update",
+                                           "validation"))
 
 
 def _p(obj, as_json=True):
@@ -90,7 +110,8 @@ def _main(argv=None):
     cs = c_sub.add_parser("set")
     cs.add_argument("key", help="language | tv_validation_mode | identity.copyright_holder | "
                                "identity.header_aliases | identity.default_profile | "
-                               "maintenance.startup_cleanup")
+                               "maintenance.startup_cleanup | assistance_profile (essential | adaptive | "
+                               "deep-engineering)")
     cs.add_argument("value", nargs="+")
 
     m = sub.add_parser("migrate", help="plan / apply / rollback workspace migrations")
@@ -103,8 +124,22 @@ def _main(argv=None):
     lt = sub.add_parser("local-test", help="EXPERIMENTAL: local PineTS test of one registered script, with the "
                                            "optional graphics annex and its browser chart (Vela)")
     lt.add_argument("action", choices=("plan", "run", "open", "work", "watch", "status", "stop", "view", "inspect",
-                                       "expect", "observe", "next", "impact"))
-    lt.add_argument("--slug", help="plan/run: registered script")
+                                       "expect", "observe", "next", "impact", "judge", "judgements", "experiment",
+                                       "replay", "objects", "trace"))
+    lt.add_argument("step", nargs="?", choices=("plan", "run", "status", "result", "archived", "list"),
+                    help="experiment: plan (freeze, no computation) | run (compute what is missing; --confirm the first "
+                         "time) | status | result (no computation) | archived (read the versioned archive: no program) | list (declared experiments and archives: no program)")
+    lt.add_argument("--name", default=None, help="experiment (default ema-spread) / replay (default moved-line): the "
+                                                 "definition (tools/pws_workspace/lab/<name>)")
+    lt.add_argument("--replay", help="replay: its id (default: the latest of --name)")
+    lt.add_argument("--observation", help="trace: a recorded `local-test observe` result (JSON or JSONL) to attach, "
+                                          "only if it names the same run, series and bar")
+    lt.add_argument("--experiment", help="experiment: its id (default: the latest of --name)")
+    lt.add_argument("--confirm", help="experiment run: the token of the plan, after the holder's explicit confirmation")
+    lt.add_argument("--max-runs", type=int, default=None,
+                    help="experiment run: at most N PineTS calculations in this invocation (then a clean stop)")
+    lt.add_argument("--slug", help="plan/run/work: registered script; judgements: the product whose judgements are read "
+                                   "(without it: the active session's product)")
     lt.add_argument("--dataset", help="run: local dataset (pws-dataset-v1)")
     lt.add_argument("--graphics", action="store_true", help="run: prepare the chart (graphics annex, same execution)")
     lt.add_argument("--run-dir", help="open/view/inspect: run folder of an earlier test")
@@ -122,6 +157,12 @@ def _main(argv=None):
     lt.add_argument("--bar", type=int, help="view: bar inspected first; inspect: bar to read (default last)")
     lt.add_argument("--compare-run-id", help="inspect: compare with an earlier run (values and source diff)")
     lt.add_argument("--no-browser", action="store_true", help="view: write the page without opening it")
+    lt.add_argument("--output", help="judge: the output examined (its title, or its call site such as plot@4)")
+    lt.add_argument("--verdict", help="judge: EXPECTED, UNEXPECTED or UNRESOLVED (spec 24.4.9)")
+    lt.add_argument("--because", default="", help="judge: the reason of the judgement")
+    lt.add_argument("--cite", action="append", default=[],
+                    help="judge: a fact the verdict rests on, verified by PWS: bar:<bar index>, line:<line of the judged revision> or identical "
+                         "(repeatable or comma-separated)")
 
     sub.add_parser("tooling-status", help="read-only view of the integrated tools (PineTS)")
     vg = sub.add_parser("vela", help="EXPERIMENTAL: guided update of Vela, the browser chart (tools/vela_view)")
@@ -168,6 +209,24 @@ def _main(argv=None):
     gh.add_argument("--destination")
     gh.add_argument("--message")
     gh.add_argument("--yes", action="store_true")
+    gh.add_argument("--confirm-public-source", action="store_true",
+                    help="export-plan: the holder confirms that the public source of a PRIVATE or COMMERCIAL "
+                         "product goes to a public destination")
+
+    dc = sub.add_parser("decision", help="the holder's development decisions of a product (DECISIONS.md, spec §49): "
+                                         "propose, record after the holder's confirmation, list")
+    dc.add_argument("action", choices=("propose", "record", "list"))
+    dc.add_argument("--slug", required=True, help="the product")
+    dc.add_argument("--subject", help="propose: what the decision is about (e.g. length); list: only this subject")
+    dc.add_argument("--decision", help="propose: the decision, as the holder confirms it")
+    dc.add_argument("--rationale", help="propose: why (for a revocation: why it is revoked)")
+    dc.add_argument("--scope", help="propose: where the decision applies")
+    dc.add_argument("--evidence", action="append", default=[], help="propose: a judgement id of this product it rests on (repeatable)")
+    dc.add_argument("--limited-by", action="append", default=[], help="propose: a judgement id of this product that limits its scope")
+    dc.add_argument("--supersedes", help="propose: the decision in force it replaces (same subject)")
+    dc.add_argument("--revoke", help="propose: revoke this decision, with no successor")
+    dc.add_argument("--confirm", help="record: the token of the proposal the holder confirmed")
+    dc.add_argument("--symbol", help="list: only the decisions tied to this Pine symbol through the source lines their judgements cite")
 
     mt = sub.add_parser("maintenance", help="cleanup and archive import")
     mt.add_argument("action", choices=("cleanup", "archives-plan", "archives-import",
@@ -222,6 +281,9 @@ def _main(argv=None):
     bd.add_argument("--with-vela", action="store_true", help="kept for compatibility: Vela is shipped by default")
     bd.add_argument("--without-vela", action="store_true",
                     help="special numeric-only build, without the browser chart (tools/vela_view)")
+    bd.add_argument("--allow-dirty", action="store_true",
+                    help="local test build only: ship the uncommitted content of tracked files (listed and "
+                         "warned in the result; never a tree to publish)")
 
     up = sub.add_parser("upgrade", help="upgrade an installed core from a distribution package")
     up.add_argument("--from", dest="package", help="distribution package folder")
@@ -271,7 +333,9 @@ def _main(argv=None):
     elif args.cmd == "session-status":
         _p(session.session_status(root), as_json)
     elif args.cmd == "menu":
-        tree = menu.build_menu(session.session_status(root))
+        from . import experiment as _experiment
+        status = session.session_status(root)
+        tree = menu.build_menu(status, catalogue=_experiment.catalogue(root, status.get("language")))
         # the FIXED "PWS" banner of /pws, as a data field: the same text whether
         # this output is captured (Claude Code) or not — never width-adapted;
         # `banner.question` is the ready-to-send text of the main-menu question
@@ -422,8 +486,67 @@ def _main(argv=None):
             return 0 if r["ok"] else 1
     elif args.cmd == "local-test":
         try:
-            if args.action in ("work", "watch", "status", "stop", "view", "inspect", "expect", "observe", "next", "impact"):
+            if args.action == "trace":
+                from . import trace
+                run_dir = args.run_dir or (local_test.find_run(root, args.run_id) if args.run_id else None)
+                if args.run_id and not run_dir:
+                    r = {"ok": True, "status": "unverifiable", "series_key": args.series, "pinets_calculations": 0, "node_calls": 0,
+                         "why": ["no run %s in this workspace (local test runs)" % args.run_id]}
+                    _p(r); return 0
+                if not run_dir or not args.series:
+                    raise ValueError("trace needs --run-id (or --run-dir) and --series")
+                r = trace.trace(root, run_dir, args.series, bar=args.bar, observation=args.observation, lang=lang)
+                _p(r); return 0
+            if args.action in ("replay", "objects"):
+                from . import prefix_replay
+                if args.action == "objects":
+                    run_dir = args.run_dir or (local_test.find_run(root, args.run_id) if args.run_id else None)
+                    if not run_dir:
+                        raise ValueError("objects needs --run-dir or --run-id of an existing run")
+                    r = dict(prefix_replay.objects(root, run_dir, lang=lang), ok=True, pinets_calculations=0)
+                    _p(r); return 0
+                name = args.name or "moved-line"
+                if args.step in (None, "archived", "list"):
+                    raise ValueError("replay needs a step: plan, run, status or result")
+                if args.step == "plan":
+                    r = prefix_replay.plan(root, name, bar=args.bar, lang=lang)
+                elif args.step == "run":
+                    r = prefix_replay.run(root, name, args.replay, confirm=args.confirm, max_runs=args.max_runs, lang=lang)
+                elif args.step == "status":
+                    r = prefix_replay.status(root, name, args.replay, lang)
+                else:
+                    r = prefix_replay.result(root, name, args.replay, lang)
+                _p(r)
+                return 0 if r.get("ok") else 1
+            if args.action == "experiment":
+                from . import experiment
+                if args.step is None:
+                    raise ValueError("experiment needs a step: list, plan, run, status, result or archived")
+                if args.max_runs is not None and args.max_runs < 0:
+                    raise ValueError("--max-runs must be >= 0")
+                name = args.name or "ema-spread"
+                if args.step == "list":
+                    r = experiment.catalogue(root, lang)
+                elif args.step == "plan":
+                    r = experiment.plan(root, name, lang)
+                elif args.step == "run":
+                    r = experiment.run(root, name, args.experiment, confirm=args.confirm, max_runs=args.max_runs, lang=lang)
+                elif args.step == "status":
+                    r = experiment.status(root, name, args.experiment, lang)
+                elif args.step == "archived":
+                    r = experiment.archived(root, name, args.experiment, lang)
+                else:
+                    r = experiment.result(root, name, args.experiment, lang)
+                _p(r)
+                return 0 if r.get("ok") else 1
+            if args.action in ("work", "watch", "status", "stop", "view", "inspect", "expect", "observe", "next", "impact",
+                               "judge", "judgements"):
                 from . import live
+                if args.action in ("judge", "judgements"):
+                    from . import judgement
+                    r = (judgement.judge(root, args.output, args.verdict, args.because, cites=args.cite) if args.action == "judge"
+                         else judgement.judgements(root, slug=args.slug))
+                    _p(r); return 0 if r.get("ok") else 1
                 if args.action == "work":
                     if not (args.slug and args.dataset):
                         raise ValueError("--slug and --dataset are required")
@@ -581,6 +704,18 @@ def _main(argv=None):
             return _guide_out(r, args.text)
         else:
             _p(tooling.recalibrate_plan(root))
+    elif args.cmd == "decision":
+        from . import decisions
+        if args.action == "propose":
+            r = decisions.propose(root, args.slug, subject=args.subject, decision=args.decision, rationale=args.rationale,
+                                  scope=args.scope, evidence=args.evidence, limited_by=args.limited_by,
+                                  supersedes=args.supersedes, revoke=args.revoke)
+        elif args.action == "record":
+            r = decisions.record(root, args.slug, args.confirm)
+        else:
+            r = decisions.listing(root, args.slug, subject=args.subject, symbol=args.symbol)
+        _p(r)
+        return 0 if r.get("ok") else 1
     elif args.cmd == "github":
         from . import github
         a = args.action
@@ -604,7 +739,8 @@ def _main(argv=None):
             if not (args.slug and args.destination):
                 _p({"ok": False, "error": "--slug and --destination are required"})
                 return 1
-            r = github.export_plan(root, args.slug, args.destination)
+            r = github.export_plan(root, args.slug, args.destination,
+                                   confirm_public_source=args.confirm_public_source)
             _p(r)
             return 0 if r.get("ok") else 1
         elif a == "fetch":
@@ -735,7 +871,8 @@ def _main(argv=None):
     elif args.cmd == "build-distribution":
         from . import distribution
         r = distribution.build(root, Path(args.target), force=args.force,
-                               optional=() if args.without_vela else ("vela-view",))
+                               optional=() if args.without_vela else ("vela-view",),
+                               require_committed=not args.allow_dirty)
         _p(r)
         return 0 if r["ok"] else 1
     elif args.cmd == "upgrade":

@@ -56,7 +56,8 @@ class TestLicensePath(unittest.TestCase):
                          ("Licence et conditions d'utilisation", "pine-license", True, "action"))
         self.assertNotEqual(node["route"], find(m["top"], "quality.release")["route"])
         ids = [o["id"] for s in find(m["top"], "quality")["children"] for o in s if o["kind"] == "action"]
-        self.assertEqual(ids, ["quality.local", "quality.tv", "quality.license", "quality.release", "quality.github"])
+        self.assertEqual(ids, ["quality.local", "quality.tv", "quality.review", "quality.audit", "quality.license",
+                               "quality.release", "quality.github"])
         for screen in find(m["top"], "quality")["children"]:
             self.assertEqual(screen[-1]["id"], "back")
         self.assertEqual(len(m["script_screens"]), 1)                   # the script is chosen afterwards

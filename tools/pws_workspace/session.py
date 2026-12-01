@@ -55,7 +55,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import config, core, guard, i18n, profiles, scan, standard, tv_mode, version
+from . import assist, config, core, guard, i18n, profiles, scan, standard, tv_mode, version
 
 SESSION_DIR_REL = core.RUNTIME_REL / "session"
 MAX_LIST = 10
@@ -103,6 +103,16 @@ def session_status(root):
     maint = maint if isinstance(maint, dict) else {}
     gh = cfg["data"].get("github")
     gh_dests = (gh.get("destinations") if isinstance(gh, dict) else None) or []
+    raw_profile = (cfg.get("raw") or {}).get("assistance_profile") if isinstance(cfg.get("raw"), dict) else None
+    if raw_profile is None:
+        profile_source = "default"
+    elif assist.normalize(raw_profile):
+        profile_source = "configured"
+    else:
+        profile_source = "invalid"
+    assistance = assist.guide(raw_profile, lang, source=profile_source)
+    if profile_source == "invalid":
+        assistance["source"], assistance["invalid_value"] = "invalid", str(raw_profile)[:60]
     return {
         "language": lang,
         "workspace_version": version.WORKSPACE_VERSION,
@@ -120,7 +130,9 @@ def session_status(root):
                                      "visibility": d.get("visibility")}
                                     for d in gh_dests if isinstance(d, dict)],
             "pending_migrations": [m["id"] for m in pending],
+            "assistance_profile": assistance["profile"],
         },
+        "assistance": assistance,
         "git": git,
         "vela_state": _vela_state(root),
         "tv_mode": mode_detail["mode"],
@@ -383,6 +395,11 @@ def _format_summary(status):
     lines.append(i18n.t("summary.stale", lang, n=len(status["stale_validations"])))
     lines.append(i18n.t("summary.standard", lang, index=status["standard"]["index"],
                         traceability=status["standard"]["traceability"]))
+    a = status.get("assistance") or {}
+    if a.get("profile"):
+        lines.append(i18n.t("summary.assistance", lang, label=a.get("label"),
+                            source=i18n.t("summary.assistance.%s" % a.get("source"), lang,
+                                          value=a.get("invalid_value") or "")))
     cfg = status.get("config") or {}
     if not cfg.get("present"):
         lines.append(i18n.t("summary.config.missing", lang))

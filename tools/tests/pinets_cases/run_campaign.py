@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Capability probe: run one engine on the generic cases and RECORD results.
 
 This is not a test suite. An engine outcome — concordance, divergence,

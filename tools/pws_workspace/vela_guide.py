@@ -39,6 +39,8 @@ PKG = "@luxalgo/vela"
 BUNDLE_IN_PKG = "dist/vela.global.min.js"
 BUNDLE_REL = "node_modules/@luxalgo/vela/" + BUNDLE_IN_PKG
 PROVENANCE = "PROVENANCE.json"
+NOTICE = "NOTICE"
+ATTRIBUTION_MARK = "ATTRIBUTION REQUIREMENT"
 TOP_FILES = ("package.json", "package-lock.json")
 ROLLBACK_REL = core.RUNTIME_REL / "vela-rollback"
 PLANS_REL = core.RUNTIME_REL / "vela-guide" / "plans"
@@ -92,6 +94,14 @@ _T = {
                     "en": "Required API missing from the candidate: {items}. Cannot apply."},
     "api_ambiguous": {"fr": "Déclarations ambiguës : {items}. La sonde dans le navigateur doit réussir avant l'application.",
                       "en": "Ambiguous declarations: {items}. The browser probe must pass before applying."},
+    "notice.attr": {"fr": "NOTICE de Vela : « ATTRIBUTION REQUIREMENT » — une attribution visible à Vela sur chaque page ou écran qui montre l'un de ses graphiques. Fait relevé dans le fichier, pas une conformité établie : la marque intégrée de la page, l'export PNG et toute redistribution restent des décisions du titulaire (docs/licensing/THIRD_PARTY_NOTICES.md, docs/licensing/LICENSING.md).",
+                    "en": "Vela NOTICE: \"ATTRIBUTION REQUIREMENT\" — a visible attribution to Vela on every page or screen showing one of its charts. A fact read in the file, not an established compliance: the built-in mark of the page, the PNG export and any redistribution remain decisions of the holder (docs/licensing/THIRD_PARTY_NOTICES.md, docs/licensing/LICENSING.md)."},
+    "notice.none": {"fr": "NOTICE de Vela : présent, sans « ATTRIBUTION REQUIREMENT ».",
+                    "en": "Vela NOTICE: present, without an \"ATTRIBUTION REQUIREMENT\"."},
+    "notice.absent": {"fr": "NOTICE de Vela : aucun fichier NOTICE dans le paquet.",
+                      "en": "Vela NOTICE: no NOTICE file in the package."},
+    "notice.changed": {"fr": "Le NOTICE de la version candidate diffère de celui de la version installée : à présenter au titulaire avant « Appliquer ».",
+                       "en": "The NOTICE of the candidate differs from the installed one: to be shown to the holder before \"Apply\"."},
     "offline": {"fr": "Après « Appliquer », l'installation se fait hors ligne, depuis les archives vérifiées de ce plan, scripts désactivés.",
                 "en": "After \"Apply\", installation runs offline from the verified archives of this plan, scripts disabled."},
 }
@@ -148,6 +158,23 @@ def _lock_entries(lock):
     return out
 
 
+def notice_facts(data):
+    """What a Vela NOTICE file states, as read: present, whether it carries the ATTRIBUTION REQUIREMENT
+    section, and its SHA-256. A fact of the file only; never a judgement of compliance."""
+    if data is None:
+        return {"present": False, "attribution_requirement": None, "sha256": None}
+    text = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data)
+    raw = data if isinstance(data, bytes) else text.encode("utf-8")
+    return {"present": True, "attribution_requirement": ATTRIBUTION_MARK in text,
+            "sha256": core.sha256_bytes(raw)}
+
+
+def _notice_line(facts, lang):
+    if not facts["present"]:
+        return _t("notice.absent", lang)
+    return _t("notice.attr" if facts["attribution_requirement"] else "notice.none", lang)
+
+
 def identity(root, base=None):
     """What is installed in `base` (default tools/vela_view): pin, lockfile entries, installed
     packages, bundle hash now, recorded provenance."""
@@ -156,6 +183,7 @@ def identity(root, base=None):
     lock, _ = core.read_json(base / "package-lock.json")
     prov, perr = core.read_json(base / PROVENANCE)
     bundle = base / BUNDLE_REL
+    notice = base / NODE_MODULES / PKG / NOTICE
     deps = (pkg or {}).get("dependencies") or {}
     entries = _lock_entries(lock)
     return {"present": (base / "page" / "pws-view.js").is_file() or (base / "package.json").is_file(),
@@ -167,6 +195,7 @@ def identity(root, base=None):
             "installed_ui": _pkg_version(base, "@luxalgo/vela-ui").get("version"),
             "connector_installed": (base / NODE_MODULES / "@luxalgo" / "vela-pinets").is_dir(),
             "bundle_sha256": core.sha256_file(bundle) if bundle.is_file() else None,
+            "notice": notice_facts(notice.read_bytes() if notice.is_file() else None),
             "provenance": prov if isinstance(prov, dict) and not perr else None}
 
 
@@ -201,6 +230,8 @@ def state(root, lang=None):
         else:
             lines.append("Provenance non enregistrée : la préparation l'établira depuis le lockfile et l'archive npm vérifiée."
                          if lang == "fr" else "Provenance not recorded: preparation establishes it from the lockfile and the verified npm archive.")
+        if ident["installed"]:
+            lines.append(_notice_line(ident["notice"], lang))
         if ident["connector_installed"]:
             lines.append("Le connecteur @luxalgo/vela-pinets est encore installé." if lang == "fr"
                          else "The @luxalgo/vela-pinets connector is still installed.")
@@ -281,7 +312,7 @@ def _fetch_archive(name, version, dest, cache, runner=None):
 
 def _read_vela_archive(path):
     files, sha, problems = pinets_guide.read_tarball(path, wanted={"package.json", "LICENSE"},
-                                                     entry="./" + BUNDLE_IN_PKG, optional=("CHANGELOG.md",))
+                                                     entry="./" + BUNDLE_IN_PKG, optional=("CHANGELOG.md", NOTICE))
     return files, sha, problems
 
 
@@ -473,8 +504,10 @@ def _prepare(root, target, lang, accept_license, dest, plan_file, runner):
         ambiguous = [a["api"] for a in api if a["status"] == "ambiguous"]
         if not scan["starts_with_var_vela"]:
             ambiguous.append("global `var Vela=` form of the browser bundle")
+        tnotice = notice_facts(files.get(NOTICE))
         plan.update(kind="update", target={"version": target, "registry_integrity": a_tgt["registry_integrity"],
-                                           "bundle_sha256": tsha, "license": json.loads(files["package.json"]).get("license")},
+                                           "bundle_sha256": tsha, "license": json.loads(files["package.json"]).get("license"),
+                                           "notice": tnotice, "notice_changed": tnotice["sha256"] != ident["notice"]["sha256"]},
                     candidate={"dir": str(cand), "package_sha256": core.sha256_file(cand / "package.json"),
                                "lock_sha256": core.sha256_file(cand / "package-lock.json"),
                                "lock_entries": cident["lock_entries"]},
@@ -493,7 +526,10 @@ def _prepare(root, target, lang, accept_license, dest, plan_file, runner):
                      ", ".join("%s %s→%s" % (k, v["from"], v["to"]) for k, v in deps["changed"].items()) or "-"),
                   ("Licences : %s" if lang == "fr" else "Licences: %s")
                   % ("; ".join("%s@%s %s→%s" % (c["package"], c["version"], c["from"], c["to"]) for c in lic_changes)
-                     or ("aucun changement" if lang == "fr" else "no change"))]
+                     or ("aucun changement" if lang == "fr" else "no change")),
+                  _notice_line(tnotice, lang)]
+        if plan["target"]["notice_changed"]:
+            change.append(_t("notice.changed", lang))
         for sec in plan["changelog"]:
             change.append("CHANGELOG %s : %s" % (sec["version"], sec["text"][:600].replace("\n", " ")))
         if missing:

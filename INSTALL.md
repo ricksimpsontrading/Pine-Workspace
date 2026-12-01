@@ -32,8 +32,11 @@ The **downloaded package folder** (where `install.py` lives, the extracted archi
 installation folder. The installer proposes a default target (`~/pine-workspace`), lets you
 change it, accepts paths with spaces (typed, quoted or dropped into the Terminal), checks that
 the folder is writable, detects an existing installation and never overwrites a non-empty
-folder. The chosen path is recorded in `~/.config/pine-workspace/install.json` and proposed
-again on later runs.
+folder. The chosen path is recorded in `~/.config/pine-workspace/install.json` (or
+`$XDG_CONFIG_HOME/pine-workspace/install.json` when `XDG_CONFIG_HOME` is set) and proposed again on
+later runs. `--no-record` installs without writing that file (a trial installation, for example).
+When the file already points to another existing installation, it is kept as it is and the
+installer says so; `--replace-record` points it to the new installation instead.
 
 What gets installed: **exactly the files listed by the package's core manifest**
 (`PWS_DISTRIBUTION.json`), each one checked against its SHA-256 before anything is written —
@@ -94,7 +97,8 @@ The installer runs `python3 -m tools.pws_workspace components prepare` in the ne
 - **PineTS** (the only computation engine, `tools/pine_exec`) and **Vela** (the browser chart that
   displays the results computed by PWS, `tools/vela_view`) are installed with
   `npm ci --ignore-scripts` from the shipped lockfiles, at their exact pinned versions, inside the
-  installation folder only — nothing is installed globally;
+  installation folder only — nothing is installed globally; npm's cache and logs go to
+  `.claude/runtime/npm-cache` of the installation, not to `~/.npm`;
 - PineTS is verified (pin, lockfile, registry integrity, installed artefact, executor fingerprint);
 - Vela's provenance is established from its verified npm archive (pinned version only — never an update);
 - the 500-candle demonstration dataset is generated (deterministic, checked by SHA-256);
@@ -164,5 +168,10 @@ Rollback: `migrate --rollback <stamp>` (data) then `upgrade --rollback <stamp>` 
 
 ## Uninstall
 
-Delete the installation folder and, if you wish, `~/.config/pine-workspace/install.json`.
-Nothing else is written outside the installation folder.
+Delete the installation folder and, if you wish, the record file
+`~/.config/pine-workspace/install.json` (or `$XDG_CONFIG_HOME/pine-workspace/install.json`; none with
+`--no-record`). The installation itself (including the preparation of its components) writes
+nothing else outside the installation folder, except temporary folders of the system (for example
+the npm archives downloaded to establish Vela's provenance). Later, a guided update of PineTS runs
+npm with its default cache (`~/.npm`), and third-party programs may keep their own files (for
+example, macOS's Python may keep compiled files in its own cache).

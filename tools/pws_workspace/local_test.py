@@ -54,6 +54,14 @@ _T = {
     "lt.scope": {"fr": "Graphique du navigateur : chandeliers, courbes, niveaux et panneaux ; les autres éléments "
                        "sont listés comme non affichés.",
                  "en": "Browser chart: candles, curves, levels and panes; other elements are listed as not shown."},
+    "lt.no_engine": {"fr": "Moteur PineTS absent de cette installation : aucun calcul n'est proposé (réparation : `npm ci --ignore-scripts` dans tools/pine_exec). Les résultats déjà calculés restent lisibles.",
+                     "en": "PineTS engine absent from this installation: no calculation is offered (repair: `npm ci --ignore-scripts` in tools/pine_exec). Results already computed stay readable."},
+    "lt.run.no_engine": {"fr": "Moteur PineTS absent de cette installation (tools/pine_exec/node_modules/pinets) : rien n'a été calculé. Réparation : `npm ci --ignore-scripts` dans tools/pine_exec (ou `python3 -m tools.pws_workspace components prepare`).",
+                         "en": "PineTS engine absent from this installation (tools/pine_exec/node_modules/pinets): nothing was computed. Repair: `npm ci --ignore-scripts` in tools/pine_exec (or `python3 -m tools.pws_workspace components prepare`)."},
+    "lt.run.no_node": {"fr": "Node.js introuvable : rien n'a été calculé. Installer Node.js, puis relancer le test.",
+                       "en": "Node.js not found: nothing was computed. Install Node.js, then run the test again."},
+    "lt.run.no_report": {"fr": "Le moteur s'est arrêté (code {code}) sans rapport : rien n'a été calculé (détail : runner_stderr).",
+                         "en": "The engine stopped (exit code {code}) without a report: nothing was computed (detail: runner_stderr)."},
     "lt.no_chart": {"fr": "Graphique du navigateur (Vela) absent de cette installation : seul le test numérique est proposé.",
                     "en": "Browser chart (Vela) not installed here: only the numeric test is offered."},
     "lt.not_tv": {"fr": "Exécution locale PineTS : jamais une validation TradingView.",
@@ -174,6 +182,14 @@ def chart_component(root):
     return live.vela_state(root) != "absent"
 
 
+def _engine_state(root):
+    """`ready` when the pinned engine is installed (tools/pine_exec/node_modules/pinets) and Node is on the PATH;
+    otherwise what is missing. A fact of the files, no program started."""
+    if not (Path(root) / "tools" / "pine_exec" / "node_modules" / "pinets" / "package.json").is_file():
+        return "no-engine"
+    return "ready" if shutil.which("node") else "no-node"
+
+
 def plan(root, slug, lang):
     p = _product(root, slug)
     src = Path(p["source"])
@@ -186,7 +202,12 @@ def plan(root, slug, lang):
     notes = [_t("lt.not_tv", lang)] + ([] if viewer else [_t("lt.no_chart", lang)])
     from . import live                                                  # what THIS installation can do
     vela = live.vela_state(root)
-    actions = {"numeric": True, "follow": True, "inspect": True, "chart": vela == "ready", "chart_state": vela}
+    engine = _engine_state(root)
+    ready = engine == "ready"
+    if not ready:                                                       # K: never offer a calculation that cannot run
+        notes.append(_t("lt.no_engine", lang))
+    actions = {"numeric": ready, "follow": ready, "inspect": True, "chart": vela == "ready", "chart_state": vela,
+               "engine_state": engine}
     return {"ok": True, "language": lang, "script": {"slug": slug, "source": str(src), "source_sha256": _sha256(src),
                                                      "kind": p.get("script_kind")},
             "datasets": _datasets(root, lang),
@@ -196,6 +217,24 @@ def plan(root, slug, lang):
             "run_command": "python3 -m tools.pws_workspace local-test run --slug %s --dataset <path>%s"
                            % (shlex.quote(slug), " [--graphics]" if viewer else ""),
             "notes": notes}
+
+
+def execute(root, run_dir, src, ds, graphics=False):
+    """The ONE engine call of a test: snapshots of the source and of the dataset copied into `run_dir` (an
+    existing, empty folder), then `runner.mjs run` on those snapshots. Returns (process, report or {}, source
+    snapshot path). Used by `run` and by the experiments (experiment.py)."""
+    run_dir, src, ds = Path(run_dir), Path(src), Path(ds)
+    shutil.copyfile(ds, run_dir / "dataset.json")                 # exact dataset snapshot of THIS run
+    snap = run_dir / src.name
+    shutil.copyfile(src, snap)                                     # exact source revision of THIS run
+    pe = Path(root) / "tools" / "pine_exec"
+    cmd = [shutil.which("node") or "node", str(pe / "runner.mjs"), "run", "--source", str(snap),
+           "--dataset", str(run_dir / "dataset.json"), "--out", str(run_dir / "run.json")]
+    if graphics:
+        cmd += ["--graphics-out", str(run_dir / "graphics.json")]
+    proc = subprocess.run(cmd, cwd=str(pe), capture_output=True, text=True, timeout=900)   # the ONE engine call
+    rep = json.loads((run_dir / "run.json").read_text(encoding="utf-8")) if (run_dir / "run.json").is_file() else {}
+    return proc, rep, snap
 
 
 def run(root, slug, dataset, graphics, lang, source=None, origin=None):
@@ -212,16 +251,7 @@ def run(root, slug, dataset, graphics, lang, source=None, origin=None):
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_dir = root / RUNTIME / slug / ("%s-%s" % (stamp, uuid.uuid4().hex[:8]))
     run_dir.mkdir(parents=True)
-    shutil.copyfile(ds, run_dir / "dataset.json")                 # exact dataset snapshot of THIS run
-    snap = run_dir / src.name
-    shutil.copyfile(src, snap)                                     # exact source revision of THIS run
-    pe = root / "tools" / "pine_exec"
-    cmd = [shutil.which("node") or "node", str(pe / "runner.mjs"), "run", "--source", str(snap),
-           "--dataset", str(run_dir / "dataset.json"), "--out", str(run_dir / "run.json")]
-    if graphics:
-        cmd += ["--graphics-out", str(run_dir / "graphics.json")]
-    proc = subprocess.run(cmd, cwd=str(pe), capture_output=True, text=True, timeout=900)   # the ONE engine call
-    rep = json.loads((run_dir / "run.json").read_text(encoding="utf-8")) if (run_dir / "run.json").is_file() else {}
+    proc, rep, snap = execute(root, run_dir, src, ds, graphics)
     ga = rep.get("graphics_annex") or {}
     result = {"ok": rep.get("execution_status") == "PINETS_EXECUTION_PASS", "language": lang, "slug": slug,
               "run_dir": str(run_dir), "run_id": rep.get("run_id"), "execution_status": rep.get("execution_status"),
@@ -234,6 +264,12 @@ def run(root, slug, dataset, graphics, lang, source=None, origin=None):
               "executor_fingerprint": rep.get("executor_fingerprint"),
               "normalized_payload_sha256": rep.get("normalized_payload_sha256"),
               "notes": [_t("lt.not_tv", lang)], "open": None, "open_refused": None}
+    if not rep and not result["error"]:
+        # no report of the runner: say why in `error`, with the repair of the installation when it applies
+        result["engine_state"] = _engine_state(root)
+        result["error"] = (_t("lt.run.no_engine", lang) if result["engine_state"] == "no-engine"
+                           else _t("lt.run.no_node", lang) if result["engine_state"] == "no-node"
+                           else _t("lt.run.no_report", lang).format(code=proc.returncode))
     if not result["ok"]:
         result["open_refused"] = _t("lt.no_open.fail", lang)
     elif not graphics:

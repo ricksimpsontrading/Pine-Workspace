@@ -6,6 +6,7 @@ first divergence established in the checked annexes (booleans of signal plots ar
 normalized payload). Runs are fixtures; the qualification uses the runner's compare (no PineTS)."""
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -20,7 +21,9 @@ ROOT = Path(__file__).resolve().parents[2]
 REAL_COMPARE = qualify.compare_runs
 PHASE_C_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "next_check" / "phase-c-latest-final.json"
 PHASE_C_EVIDENCE = ROOT / "docs" / "maintenance" / "2026-11-23-adaptive-validation" / "evidence" / "phase-c" / "latest-final.json"
-PHASE_C_PREFIX = "~/Documents/Codex/pws-visual-engine-env/pws-isolated/.claude/runtime/worktrees/adaptive-validation/"
+# The kept evidence names its runs by the absolute folder of the disposable worktree that produced them; the
+# fixture is the same text with that folder replaced by <phase-c-workspace>/, whatever machine or account produced it.
+PHASE_C_WORKTREE = re.compile(r'(?:~|/)[^"]*?/\.claude/runtime/worktrees/adaptive-validation/')
 
 
 def signal_run(d, run_id, sig, color="#9C27B0", src="x\n"):
@@ -222,7 +225,15 @@ class PhaseCEvidence(unittest.TestCase):
     @unittest.skipUnless(PHASE_C_EVIDENCE.is_file(), "private phase C evidence not shipped (development repository only)")
     def test_fixture_is_faithful_to_the_kept_evidence(self):
         raw = PHASE_C_EVIDENCE.read_text()
-        self.assertEqual(PHASE_C_FIXTURE.read_text(), raw.replace(PHASE_C_PREFIX, "<phase-c-workspace>/"))
+        self.assertEqual(PHASE_C_FIXTURE.read_text(), PHASE_C_WORKTREE.sub("<phase-c-workspace>/", raw))
+
+    def test_worktree_folder_normalization_gives_back_the_fixture(self):
+        fixture = PHASE_C_FIXTURE.read_text()
+        self.assertEqual(fixture.count("<phase-c-workspace>/"), 4)
+        for folder in ("/opt/pine/ws", "~/work/another ws", "/srv/builds/ws 2"):
+            evidence = fixture.replace("<phase-c-workspace>/", folder + "/.claude/runtime/worktrees/adaptive-validation/")
+            self.assertNotEqual(evidence, fixture)
+            self.assertEqual(PHASE_C_WORKTREE.sub("<phase-c-workspace>/", evidence), fixture, folder)
 
 if __name__ == "__main__":
     unittest.main()

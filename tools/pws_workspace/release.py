@@ -187,7 +187,7 @@ def build_release(root, target, force=False, allow_dirty=False, optional=()):
         report["problems"].append("%s.zip already exists — a published version is never rebuilt silently; pass "
                                   "--force only for an UNPUBLISHED build" % name)
         return report
-    built = distribution.build(root, target / name, force=force, optional=optional)
+    built = distribution.build(root, target / name, force=force, optional=optional, require_committed=not allow_dirty)
     report["distribution"] = built
     if not built["ok"] or not built["clean"]:
         report["problems"].append("distribution not clean: %s" % (built.get("error") or built.get("personal_pattern_hits")))

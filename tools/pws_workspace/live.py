@@ -23,6 +23,7 @@ offline in Safari and Chrome from file://).
 """
 import datetime
 import difflib
+import fcntl
 import hashlib
 import json
 import os
@@ -35,7 +36,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import annex_reader, local_test
+from . import annex_reader, core, local_test
 
 SESSION = local_test.RUNTIME / "session.json"
 WORK = local_test.RUNTIME / "work"
@@ -57,6 +58,8 @@ _T = {
     "page.refused": {"fr": "Aperçu refusé [{code}] : {msg}. Le résultat numérique du rapport reste valable.",
                      "en": "Preview refused [{code}]: {msg}. The numeric result of the report stays valid."},
     "page.running": {"fr": "Calcul en cours de la révision {rev}…", "en": "Computing revision {rev}…"},
+    "page.interrupted": {"fr": "Calcul de la révision {rev} interrompu avant sa fin : aucun résultat pour cette révision.",
+                         "en": "Computation of revision {rev} interrupted before its end: no result for this revision."},
     "page.final": {"fr": "Objets à l'état final : déplacer le curseur sur une ancienne bougie ne reconstitue pas "
                          "nécessairement ce qui était connu à cet instant.",
                    "en": "Objects in final state: moving the cursor to an old candle does not necessarily rebuild "
@@ -141,8 +144,87 @@ def _log(path, rec):
 
 
 # --------------------------------------------------------------------------------- session
+SESSION_KEYS = ("work_source", "registered_source", "dataset")
+
+
 def session(root):
-    return _read_json(Path(root) / SESSION)
+    """The session work target, its paths valid in THIS workspace. session.json records absolute
+    paths: in a copied or moved workspace they still name the files of the old location. Each such
+    path is re-rooted here when its counterpart exists (`relocated` says from where); otherwise the
+    session is returned marked `unusable`, with the reason, and nothing follows or computes it."""
+    sess, problem = session_state(root)
+    return sess if sess is not None or problem is None else problem["session"]
+
+
+def session_state(root):
+    """(session, problem): the session with paths valid here, or (None, problem) when it was
+    recorded elsewhere and cannot be resumed in this workspace; (None, None) without a session."""
+    root = Path(root); raw = _read_json(root / SESSION)
+    if not raw:
+        return None, None
+    if not isinstance(raw, dict) or not raw.get("slug") or not raw.get("work_source"):
+        return None, _unusable(root, raw if isinstance(raw, dict) else {}, "session-unreadable",
+                               "the session file %s is not a valid session work target" % SESSION)
+    ws = Path(raw["work_source"])
+    if core.is_within(root, ws):
+        return raw, None
+    tail = WORK.parts + (raw["slug"], ws.name)
+    if ws.parts[-len(tail):] != tail:
+        return None, _unusable(root, raw, "session-outside-workspace",
+                               "the session's work file %s is outside this workspace and is not a session work copy: "
+                               "this session cannot be resumed here" % ws)
+    old = Path(*ws.parts[:-len(tail)])
+    sess, used, missing, outside = dict(raw), {}, [], []
+    for k in SESSION_KEYS:
+        v = raw.get(k)
+        if not v or core.is_within(root, v):
+            continue
+        try:
+            rel = Path(v).relative_to(old)
+        except ValueError:
+            outside.append({"key": k, "recorded": v})               # e.g. a dataset kept outside both workspaces
+            continue
+        new = root / rel
+        if new.is_file():
+            sess[k] = str(new); used[k] = {"recorded": v, "used": str(new)}
+        else:
+            missing.append("%s %s (recorded at %s)" % (k, new, v))
+    if missing:
+        return None, _unusable(root, raw, "session-moved-incomplete",
+                               "this session was recorded in another workspace (%s); its files have no counterpart here: %s. "
+                               "Nothing is followed or computed from the other location; open a session here with "
+                               "local-test work --slug %s --dataset <path>" % (old, "; ".join(missing), raw["slug"]))
+    sess["relocated"] = {"from": str(old), "to": str(root), "paths": used, "kept_outside": outside,
+                         "note": "session recorded in another workspace: the files of THIS workspace are used; the "
+                                 "recorded run folders are read at their counterpart here"}
+    return sess, None
+
+
+def _unusable(root, raw, code, reason):
+    return {"code": code, "reason": reason, "session": dict(raw, unusable={"code": code, "reason": reason})}
+
+
+def _reroot(obj, sess):
+    """Paths recorded under the old location of a relocated session, read at their counterpart here."""
+    rel = (sess or {}).get("relocated")
+    if not rel:
+        return obj
+    old, new = rel["from"].rstrip("/") + "/", rel["to"].rstrip("/") + "/"
+    if isinstance(obj, dict):
+        return {k: _reroot(v, sess) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_reroot(v, sess) for v in obj]
+    if isinstance(obj, str) and obj.startswith(old):
+        return new + obj[len(old):]
+    return obj
+
+
+def read_latest(root, sess=None):
+    """latest.json of the session work target, its run folders valid in this workspace."""
+    sess = sess or session(root) or {}
+    if not sess.get("slug"):
+        return {}
+    return _reroot(_read_json(work_dir(root, sess["slug"]) / "latest.json") or {}, sess)
 
 
 def work_dir(root, slug):
@@ -176,11 +258,28 @@ def start_work(root, slug, dataset, lang, spawn=True):
     return out
 
 
-def compute(root, sess, reason):
+def compute(root, sess, reason, only_if_needed=False):
     """ONE computation of the work copy's current saved revision; updates latest.json and the
-    work page's frame. Returns the new latest record."""
-    root = Path(root); slug = sess["slug"]; wd = work_dir(root, slug); lt = wd / "latest.json"
-    prev = _read_json(lt) or {}
+    work page's frame. Returns the new latest record. Computations of one work target are
+    serialized by compute.lock, held for the whole computation: a process that dies (even killed)
+    releases it, so a `running` record whose lock is free names an interrupted computation.
+    `only_if_needed` (the follow-up): nothing is computed when, under the lock, the latest record
+    already holds a finished result of the current revision."""
+    root = Path(root); slug = sess["slug"]; wd = work_dir(root, slug)
+    wd.mkdir(parents=True, exist_ok=True)
+    with core.file_lock(wd / COMPUTE_LOCK, timeout=WAIT_CAP_S):
+        prev = _reroot(_read_json(wd / "latest.json") or {}, sess)
+        if only_if_needed and _finished(prev) and prev.get("revision_sha256") == _sha(sess["work_source"]):
+            return prev
+        return _compute_locked(root, sess, reason, prev)
+
+
+def _finished(lt):
+    return bool(lt) and lt.get("state") not in (None, "running", "interrupted")
+
+
+def _compute_locked(root, sess, reason, prev):
+    slug = sess["slug"]; wd = work_dir(root, slug); lt = wd / "latest.json"
     rev = _sha(sess["work_source"])
     seq = int(prev.get("seq") or 0) + 1
     started = _now()
@@ -188,7 +287,7 @@ def compute(root, sess, reason):
     # `result` (last finished computation) and `last_good`, never under the new revision
     running = {"seq": seq, "slug": slug, "state": "running", "revision_sha256": rev, "reason": reason,
                "updated_at": started, "run_id": None, "run_dir": None, "execution_status": None, "error": None,
-               "computing": {"revision_sha256": rev, "seq": seq, "started_at": started},
+               "computing": {"revision_sha256": rev, "seq": seq, "started_at": started, "pid": os.getpid()},
                "result": prev.get("result") or _legacy_result(prev), "last_good": prev.get("last_good"),
                "qualification": None}
     _write_json(lt, running); write_work_frame(root, sess)
@@ -200,6 +299,12 @@ def compute(root, sess, reason):
     except Exception as exc:  # noqa: BLE001 — reported as a failed computation, never silently
         r = {"ok": False, "run_id": None, "run_dir": None, "error": {"message": "%s: %s" % (type(exc).__name__, exc)},
              "execution_status": None, "source_sha256": rev}
+    except BaseException as exc:                                       # Ctrl-C, SystemExit: recorded, then re-raised
+        _write_json(lt, dict(running, state="interrupted", computing=None, updated_at=_now(),
+                             interrupted={"revision_sha256": rev, "seq": seq, "started_at": started, "at": _now(),
+                                          "cause": type(exc).__name__}))
+        _log(wd / "watch.log", {"event": "run-interrupted", "revision_sha256": rev, "seq": seq, "cause": type(exc).__name__})
+        raise
     computed = r.get("source_sha256") or rev
     finished = _now()
     stamp = (_read_json(Path(r["run_dir"]) / "run.json") or {}).get("timestamp") if r.get("run_dir") else None
@@ -241,6 +346,16 @@ def compute(root, sess, reason):
 
 
 # --------------------------------------------------------------------------------- follow-up
+# A follow-up holds watch.lock (flock) for its whole life and computes under compute.lock: the
+# system releases both when the process ends, however it ends. watch.pid only names the process; a
+# number is trusted, and signalled, only while it is still that follow-up (same start time as
+# recorded, command line of `local-test watch`): a number reused by another program is never
+# designated as the follow-up, never signalled.
+WATCH_LOCK = "watch.lock"
+COMPUTE_LOCK = "compute.lock"
+WATCH_ARGV = ("-m", "tools.pws_workspace", "local-test", "watch")
+
+
 def _alive(pid):
     try:
         os.kill(int(pid), 0); return True
@@ -248,74 +363,182 @@ def _alive(pid):
         return False
 
 
+def _try_lock(path):
+    """File descriptor holding the exclusive lock of `path`, or None when another holder has it."""
+    fd = os.open(str(path), os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError:
+        os.close(fd); return None
+
+
+def _unlock(fd):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _held(path):
+    """True while some process holds the lock of `path` (an absent lock file is never held)."""
+    path = Path(path)
+    if not path.is_file() or path.is_symlink():
+        return False
+    fd = _try_lock(path)
+    if fd is None:
+        return True
+    _unlock(fd); return False
+
+
+def _process(pid):
+    """Start time and command line of a running process (ps), or None."""
+    try:
+        out = subprocess.run(["ps", "-o", "lstart=", "-o", "command=", "-p", str(int(pid))],
+                             capture_output=True, text=True, timeout=5)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return None
+    line = out.stdout.strip()
+    if out.returncode != 0 or not line:
+        return None
+    return {"started": " ".join(line[:24].split()), "command": line[24:].strip()}
+
+
+def _watch_identity(info):
+    """Is the process named by watch.pid still the follow-up it recorded? ('ours'|'gone'|'foreign', why)."""
+    pid = info.get("pid")
+    if not pid or not _alive(pid):
+        return "gone", "process %s no longer runs" % pid
+    proc = _process(pid)
+    if proc is None:
+        return "foreign", "process %s cannot be identified" % pid
+    if info.get("process_started") and proc["started"] != info["process_started"]:
+        return "foreign", "process %s started at %s, not at %s as the follow-up did: its number was reused" % (
+            pid, proc["started"], info["process_started"])
+    if " ".join(WATCH_ARGV[1:]) not in proc["command"]:
+        return "foreign", "process %s is not a follow-up (%s)" % (pid, proc["command"][:80])
+    return "ours", None
+
+
 def spawn_watch(root):
     """Start the follow-up process, detached, once per session token (single instance)."""
     root = Path(root); sess = session(root)
     if not sess:
         return {"started": False, "reason": "no session work target"}
+    if sess.get("unusable"):
+        return {"started": False, "reason": sess["unusable"]["reason"], "refused": sess["unusable"]["code"]}
     wd = work_dir(root, sess["slug"]); pidf = wd / "watch.pid"
     info = _read_json(pidf) or {}
-    if info.get("token") == sess["token"] and _alive(info.get("pid")):
+    ident = _watch_identity(info)[0] if info.get("pid") else "gone"
+    if info.get("token") == sess["token"] and ident == "ours":
         return {"started": False, "reason": "already running", "pid": info["pid"]}
-    if info.get("pid") and _alive(info.get("pid")):
+    if info.get("pid"):
         stop_watch(root)
     out = open(wd / "watch.out", "a")
-    proc = subprocess.Popen([sys.executable, "-m", "tools.pws_workspace", "local-test", "watch"], cwd=str(root),
+    proc = subprocess.Popen([sys.executable] + list(WATCH_ARGV), cwd=str(root),
                             stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
-    _write_json(pidf, {"pid": proc.pid, "token": sess["token"], "started_at": _now()})
+    _write_json(pidf, {"pid": proc.pid, "token": sess["token"], "started_at": _now(),
+                       "process_started": (_process(proc.pid) or {}).get("started")})
     return {"started": True, "pid": proc.pid}
 
 
 def stop_watch(root):
+    """End the follow-up. Only a process still identified as the recorded follow-up is signalled; a
+    stale watch.pid (process gone, number reused by another program) is removed without signalling."""
     root = Path(root); sess = session(root) or {}
+    not_signalled = []
     for pidf in (Path(root) / WORK).glob("*/watch.pid"):
         info = _read_json(pidf) or {}
-        if info.get("pid") and _alive(info["pid"]):
-            try:
-                os.kill(int(info["pid"]), signal.SIGTERM)
-            except OSError:
-                pass
+        if info.get("pid"):
+            ident, why = _watch_identity(info)
+            if ident == "ours":
+                try:
+                    os.kill(int(info["pid"]), signal.SIGTERM)
+                except OSError:
+                    pass
+            else:
+                not_signalled.append({"pid": info.get("pid"), "file": str(pidf), "reason": why})
         pidf.unlink(missing_ok=True)
-    return {"stopped": True, "session": sess.get("slug")}
+    return {"stopped": True, "session": sess.get("slug"), "not_signalled": not_signalled}
 
 
-def watch(root, quiet=QUIET_S, poll=POLL_S, max_idle=6 * 3600):
-    """Follow the session work copy: group close saves, compute the last saved revision once."""
+def _stale_running(wd, lt):
+    """The `running` record of a computation whose process ended without finishing it (killed):
+    nobody holds compute.lock. A record written before the lock existed names no owner process: it is
+    taken as stale once older than the bound of any wait."""
+    if (lt or {}).get("state") != "running":
+        return False
+    if _held(wd / COMPUTE_LOCK):
+        return False
+    owner = (lt.get("computing") or {}).get("pid")
+    if owner is not None or (wd / COMPUTE_LOCK).is_file():
+        return True
+    try:
+        started = datetime.datetime.strptime((lt.get("updated_at") or "")[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return True
+    age = datetime.datetime.utcnow() - started
+    return age.total_seconds() > WAIT_CAP_S
+
+
+def watch(root, quiet=QUIET_S, poll=POLL_S, max_idle=6 * 3600, lock_wait=60.0):
+    """Follow the session work copy: group close saves, compute the last saved revision once. One
+    follow-up per work target (watch.lock): a second one waits at most `lock_wait` seconds for the
+    first to end, then ends without following. A computation interrupted earlier (its record left
+    `running` or `interrupted`) is computed again."""
     root = Path(root); sess = session(root)
     if not sess:
         return {"ok": False, "reason": "no session work target"}
+    if sess.get("unusable"):
+        return {"ok": False, "reason": sess["unusable"]["reason"], "refused": sess["unusable"]["code"]}
     token, src = sess["token"], Path(sess["work_source"]); wd = work_dir(root, sess["slug"])
-    _log(wd / "watch.log", {"event": "watch-start", "pid": os.getpid(), "token": token})
-    stop = {"flag": False}
-    import threading
-    if threading.current_thread() is threading.main_thread():      # signals are installable in the main thread only
-        signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
-    pending = None; since = 0.0; last_stat = None; last_activity = time.time()
-    while not stop["flag"]:
-        cur = session(root) or {}
-        if cur.get("token") != token:                                 # another work target: this follow-up ends
-            break
-        if time.time() - last_activity > max_idle:
-            break
-        try:
-            st = src.stat(); sig = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            time.sleep(poll); continue
-        if sig != last_stat:
-            last_stat = sig
-            rev = _sha(src)
-            if rev != pending:
-                pending, since = rev, time.time()
-                _log(wd / "watch.log", {"event": "save-seen", "revision_sha256": rev})
-        done = (_read_json(wd / "latest.json") or {}).get("revision_sha256")
-        if pending and pending != done and time.time() - since >= quiet:
-            if _sha(src) != pending:                                   # saved again meanwhile: wait for quiet
-                last_stat = None; continue
-            compute(root, sess, reason="save")
-            last_activity = time.time()
-        time.sleep(poll)
-    _log(wd / "watch.log", {"event": "watch-end", "pid": os.getpid()})
-    return {"ok": True}
+    wd.mkdir(parents=True, exist_ok=True)
+    deadline = time.time() + lock_wait
+    lock_fd = _try_lock(wd / WATCH_LOCK)
+    while lock_fd is None:
+        if time.time() > deadline:
+            _log(wd / "watch.log", {"event": "watch-refused", "pid": os.getpid(), "reason": "another follow-up holds watch.lock"})
+            return {"ok": False, "reason": "another follow-up of this work target is running"}
+        time.sleep(min(poll, 0.1)); lock_fd = _try_lock(wd / WATCH_LOCK)
+    try:
+        _log(wd / "watch.log", {"event": "watch-start", "pid": os.getpid(), "token": token})
+        stop = {"flag": False}
+        import threading
+        if threading.current_thread() is threading.main_thread():      # signals are installable in the main thread only
+            signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
+        pending = None; since = 0.0; last_stat = None; last_activity = time.time()
+        while not stop["flag"]:
+            cur = session(root) or {}
+            if cur.get("token") != token:                                 # another work target: this follow-up ends
+                break
+            if time.time() - last_activity > max_idle:
+                break
+            try:
+                st = src.stat(); sig = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                time.sleep(poll); continue
+            if sig != last_stat:
+                last_stat = sig
+                rev = _sha(src)
+                if rev != pending:
+                    pending, since = rev, time.time()
+                    _log(wd / "watch.log", {"event": "save-seen", "revision_sha256": rev})
+            lt = _read_json(wd / "latest.json") or {}
+            # an interrupted computation (recorded, or left `running` by a killed process) is not done
+            done = lt.get("revision_sha256") if lt.get("state") != "interrupted" and not _stale_running(wd, lt) else None
+            if pending and pending != done and time.time() - since >= quiet:
+                if _sha(src) != pending:                                   # saved again meanwhile: wait for quiet
+                    last_stat = None; continue
+                compute(root, sess, reason="save", only_if_needed=True)
+                last_activity = time.time()
+            time.sleep(poll)
+        _log(wd / "watch.log", {"event": "watch-end", "pid": os.getpid()})
+        return {"ok": True}
+    finally:
+        info = _read_json(wd / "watch.pid") or {}
+        if info.get("pid") == os.getpid():
+            (wd / "watch.pid").unlink(missing_ok=True)
+        _unlock(lock_fd)
 
 
 WAIT_CAP_S = 600       # bound of any wait for a result
@@ -323,7 +546,7 @@ WAIT_CAP_S = 600       # bound of any wait for a result
 
 def _legacy_result(lt):
     """`result` of a latest.json written before the freshness fields (finished records only)."""
-    if not lt or lt.get("state") in (None, "running") or not lt.get("revision_sha256"):
+    if not lt or lt.get("state") in (None, "running", "interrupted") or not lt.get("revision_sha256"):
         return None
     stamp = (_read_json(Path(lt["run_dir"]) / "run.json") or {}).get("timestamp") if lt.get("run_dir") else None
     return {"seq": lt.get("seq"), "revision_sha256": lt.get("revision_sha256"), "state": lt.get("state"),
@@ -361,11 +584,14 @@ def status(root, wait=0):
     root = Path(root); sess = session(root)
     if not sess:
         return {"ok": False, "reason": "no session work target"}
+    if sess.get("unusable"):
+        return {"ok": False, "reason": sess["unusable"]["reason"], "refused": sess["unusable"]["code"],
+                "session": {k: v for k, v in sess.items() if k != "token"}}
     wd = work_dir(root, sess["slug"]); t0 = time.time()
     wait = max(0.0, min(float(wait or 0), WAIT_CAP_S))
     first = _sha(sess["work_source"]); seen = [first]
     while True:
-        lt = _read_json(wd / "latest.json") or {}
+        lt = read_latest(root, sess)
         cur = _sha(sess["work_source"])
         if cur != seen[-1]:
             seen.append(cur)
@@ -373,18 +599,39 @@ def status(root, wait=0):
         computing = lt.get("computing") if lt.get("state") == "running" else None
         if lt.get("state") == "running" and not computing:            # record written before this version
             computing = {"revision_sha256": lt.get("revision_sha256"), "seq": lt.get("seq"), "started_at": lt.get("updated_at")}
+        interrupted = None
+        if lt.get("state") == "interrupted":
+            interrupted = lt.get("interrupted") or {"revision_sha256": lt.get("revision_sha256"), "seq": lt.get("seq")}
+        elif computing and _stale_running(wd, lt):                    # its process ended without finishing it
+            interrupted = dict(computing, cause="the computing process no longer runs (no lock held)")
+            computing = None
         fresh = bool(result) and result.get("revision_sha256") == cur and not computing
         if fresh or time.time() - t0 >= wait:
             break
         time.sleep(0.2)
     info = _read_json(wd / "watch.pid") or {}
-    alive = _alive(info.get("pid")) and info.get("token") == sess["token"]
+    stale = None
+    if info.get("pid"):
+        ident, why = _watch_identity(info)
+        if ident != "ours":
+            stale = {"pid": info.get("pid"), "reason": why,
+                     "note": "watch.pid is stale: the process it names is not this session's follow-up; it is never signalled"}
+        elif info.get("token") != sess["token"]:
+            stale = {"pid": info.get("pid"), "reason": "the follow-up belongs to an earlier session work target"}
+    alive = bool(info.get("pid")) and stale is None
     if result:
         result = dict(result, relation="requested-revision" if result.get("revision_sha256") == cur else "earlier-revision")
     outcome = ("fresh" if fresh else "superseded" if len(seen) > 1 else "timeout" if wait else "not-fresh")
+    if interrupted and not fresh:
+        outcome += "; the computation of revision %s was interrupted (%s) and gave no result" % (
+            (interrupted.get("revision_sha256") or "?")[:12], interrupted.get("cause") or "interrupted")
     if not fresh and not computing and not alive:
         outcome += "; follow-up not running: the requested revision will not be computed"
+    watch_state = {"pid": info.get("pid"), "alive": alive}
+    if stale:
+        watch_state["stale"] = stale
     return {"ok": True, "session": sess, "latest": lt, "current_revision_sha256": cur, "settled": fresh,
+            "interrupted": interrupted,
             "requested": {"revision_sha256": cur, "saved_at": _saved_at(sess["work_source"])},
             "computing": computing, "result": result, "last_good": lt.get("last_good"), "fresh": fresh,
             "wait": {"requested_s": wait, "waited_s": round(time.time() - t0, 2), "outcome": outcome,
@@ -392,9 +639,28 @@ def status(root, wait=0):
                      "initial_revision": seen[0], "final_revision": seen[-1],
                      "result_revision": (result or {}).get("revision_sha256"),
                      "summary": _wait_summary(seen, result, fresh)},
-            "watch": {"pid": info.get("pid"), "alive": alive},
+            "watch": watch_state,
+            "cost": _cost(root, sess, lt, result),
             "watch_log_tail": (wd / "watch.log").read_text(encoding="utf-8").splitlines()[-8:]
             if (wd / "watch.log").exists() else []}
+
+
+def _cost(root, sess, lt, result):
+    """What the session consumed, as its own files show it (J, Deep Engineering profile): the PineTS calculations
+    are the run folders of this product created since the session started (one runner call each); the result read
+    here cost one calculation, plus one Node comparison (`runner.mjs compare`, no engine) when it was qualified
+    against a reference run. Nothing is estimated."""
+    start = (sess.get("started_at") or "")[:19].replace("-", "").replace(":", "")      # 20261130T094451
+    base = Path(root) / local_test.RUNTIME / sess["slug"]
+    runs = [d.name for d in base.iterdir() if d.is_dir() and (d / "run.json").is_file() and d.name[:15] >= start] \
+        if base.is_dir() and start else []
+    q = lt.get("qualification") or {}
+    compared = bool(result) and isinstance(q, dict) and q.get("result", {}).get("run_id") == result.get("run_id") \
+        and bool(q.get("compare_runs"))
+    return {"session_pinets_calculations": len(runs), "session_started_at": sess.get("started_at"),
+            "this_result": {"pinets_calculations": 1 if result and result.get("run_id") else 0,
+                            "node_comparisons": 1 if compared else 0},
+            "basis": "run folders of this product since the session started; one comparison per qualified result"}
 
 
 EXPECT = "expectations.json"
@@ -406,17 +672,28 @@ def expect(root, change=(), unchanged=(), note="", from_impact=False):
     root = Path(root); sess = session(root)
     if not sess:
         raise ValueError("no session work target")
+    if sess.get("unusable"):
+        raise ValueError(sess["unusable"]["reason"])
     facets = ("values", "signals", "objects", "styles")
     for f in list(change) + list(unchanged):
         if f not in facets:
             raise ValueError("unknown facet %s (one of %s)" % (f, ", ".join(facets)))
     wd = work_dir(root, sess["slug"]); rev = _sha(sess["work_source"])
     data = _read_json(wd / EXPECT) or {}
-    lt = _read_json(wd / "latest.json") or {}
+    lt = read_latest(root, sess)
     res = lt.get("result") or {}
+    # the reference the result of this revision is (or will be) compared with: the comparison run of its finished
+    # result, else the last successful result before it; a judgement applies the expectation to that comparison only
+    cw = (lt.get("qualification") or {}).get("compared_with") or {}
+    ref = cw if res.get("revision_sha256") == rev and cw.get("run_id") else lt.get("last_good") or {}
+    if not ref.get("run_id") or (ref is not cw and ref.get("revision_sha256") == rev):
+        ref = {}
     data[rev] = {"revision_sha256": rev, "declared_at": _now(), "change": sorted(set(change)),
                  "unchanged": sorted(set(unchanged)), "note": note,
-                 "result_already_finished": res.get("revision_sha256") == rev}
+                 "result_already_finished": res.get("revision_sha256") == rev,
+                 "reference": {"run_id": ref["run_id"], "revision_sha256": ref.get("revision_sha256")} if ref else None,
+                 # what the holder declared, kept apart from what --from-impact adds to change / unchanged
+                 "declared_by_holder": {"change": sorted(set(change)), "unchanged": sorted(set(unchanged))}}
     if from_impact:
         imp = impact_of_change(root)
         if not imp.get("ok"):
@@ -427,12 +704,58 @@ def expect(root, change=(), unchanged=(), note="", from_impact=False):
         data[rev].update(change=sorted(set(change) | set(sx["change"])), unchanged=sorted(set(unchanged) | set(sx["unchanged"])),
                          may_change=sx["may_change"], outputs=sx["outputs"], impact_reference=imp["reference"],
                          impact=[{k: r.get(k) for k in ("output", "status", "because", "facet")} for r in imp["analysis"]["outputs"]])
-        data[rev]["explanation"] = ["%s: %s — %s" % (r.get("output") or "(untitled output)", r["status"],
-                                    "; ".join(r["because"]) if isinstance(r.get("because"), list) else r.get("because"))
-                                    for r in imp["analysis"]["outputs"]] + [
+        def _explain(r):
+            why = "; ".join(r["because"]) if isinstance(r.get("because"), list) else r.get("because")
+            gates = ["shown only when %s, which the edit does not change%s" % (
+                         g["operand"], " (line %s)" % ", ".join(map(str, g["defined_at"])) if g.get("defined_at") else "")
+                     for g in r.get("gates") or [] if not g.get("reaches_change") and not g.get("uncertain")]
+            extra = [x for x in ([("also uncertain: " + "; ".join(r["also_uncertain"])) if r.get("also_uncertain") else None]
+                                 + gates + list(r.get("notes") or []) + [r.get("identity")]) if x]
+            where = ("line %d" % r["line"]) if len(r.get("lines") or [r.get("line")]) <= 1 else "lines %d-%d" % (r["lines"][0], r["lines"][-1])
+            return "%s (%s): %s — %s" % (r.get("output") or "(untitled output)", where, r["status"], why) + \
+                ("".join(" [%s]" % x for x in extra))
+        data[rev]["explanation"] = [_explain(r) for r in imp["analysis"]["outputs"]] + [
             "may-change means the output depends on the changed definition, not that it will differ on the tested bars"]
     _write_json(wd / EXPECT, data)
     return {"ok": True, "expectation": data[rev]}
+
+
+def earlier_results(root, sess, before_revision=None):
+    """Successful computations of the session's work copy since the session started, read from the
+    run folders themselves (run.json, local-test.json), newest first. Independent of what latest.json
+    records: a session written by an earlier version of PWS has no qualification, yet its runs exist."""
+    start = (sess.get("started_at") or "")[:19].replace("-", "").replace(":", "")
+    base = Path(root) / local_test.RUNTIME / sess["slug"]
+    out = []
+    if not (start and base.is_dir()):
+        return out
+    for d in sorted((x for x in base.iterdir() if x.is_dir() and x.name[:15] >= start), key=lambda x: x.name, reverse=True):
+        rep = _read_json(d / "run.json"); lj = _read_json(d / "local-test.json") or {}
+        if not isinstance(rep, dict) or lj.get("origin") != "work" or rep.get("execution_status") != "PINETS_EXECUTION_PASS":
+            continue
+        out.append({"run_id": rep.get("run_id"), "run_dir": str(d), "revision_sha256": rep.get("source_sha256"),
+                    "timestamp": rep.get("timestamp")})
+    return out
+
+
+def history_reference(root, sess, result):
+    """For a result without a recorded qualification (state written by an earlier version of PWS):
+    the newest earlier successful result of ANOTHER revision of this session that is comparable with
+    it now (qualify.comparability: the two run reports, no program started). Candidates that are not
+    comparable are named with their reasons; none is proposed then."""
+    from . import qualify
+    cands = [c for c in earlier_results(root, sess)
+             if c["revision_sha256"] and c["revision_sha256"] != result.get("revision_sha256")
+             and c["run_id"] != result.get("run_id") and (c.get("timestamp") or "") <= (result.get("timestamp") or "~")]
+    rejected = []
+    for c in cands:
+        comp = qualify.comparability(c["run_dir"], result.get("run_dir"),
+                                     run_ids={"reference": c["run_id"], "result": result.get("run_id")})
+        if comp["comparable"]:
+            return {"reference": c, "comparability": comp, "earlier_results": len(cands), "not_comparable": rejected}
+        rejected.append({"run_id": c["run_id"], "revision_sha256": c["revision_sha256"], "reasons": comp["reasons"],
+                         "explanation": comp["explanation"]})
+    return {"reference": None, "comparability": None, "earlier_results": len(cands), "not_comparable": rejected}
 
 
 def impact_of_change(root):
@@ -445,13 +768,28 @@ def impact_of_change(root):
         raise ValueError("no session work target")
     lt = st.get("latest") or {}; req = st["requested"]["revision_sha256"]
     res = st.get("result") or {}; q = lt.get("qualification") or {}
+    origin = "comparison run of the follow-up's qualification"
+    hist = None
     if res.get("revision_sha256") == req and (q.get("compared_with") or {}).get("run_dir"):
         ref = q["compared_with"]
     else:
         lg = st.get("last_good") or {}
         ref = lg if lg.get("revision_sha256") != req else None
+        origin = "last successful result of the follow-up"
+    if (not ref or not ref.get("run_dir")) and res.get("revision_sha256") == req and res.get("run_dir") and not q:
+        # state recorded by an earlier version of PWS: no qualification, the earlier runs still exist
+        hist = history_reference(root, st["session"], res)
+        ref = hist["reference"]
+        origin = "session-history: newest earlier successful result of another revision comparable with the result " \
+                 "(latest.json was written by an earlier version of PWS, without a qualification)"
     if not ref or not ref.get("run_dir"):
-        return {"ok": False, "requested_revision": req, "reason": "no reference revision to compare the source with"}
+        out = {"ok": False, "requested_revision": req, "reason": "no reference revision to compare the source with"}
+        if hist is not None:
+            out["reason"] = ("no comparable earlier result: latest.json was written by an earlier version of PWS without a "
+                             "qualification; %d earlier successful result(s) of other revisions, none comparable now"
+                             % hist["earlier_results"])
+            out["not_comparable"] = hist["not_comparable"]
+        return out
     lj = _read_json(Path(ref["run_dir"]) / "local-test.json") or {}
     snap = Path(ref["run_dir"]) / (lj.get("source_snapshot") or "")
     if not lj.get("source_snapshot") or not snap.is_file():
@@ -473,7 +811,7 @@ def impact_of_change(root):
                           % (work_sha[:12], req[:12])}
     an = impact.analyse(ref_bytes.decode("utf-8"), work_bytes.decode("utf-8"))
     return {"ok": True, "requested_revision": req, "analysed": {"reference_sha256": ref_sha, "work_sha256": work_sha},
-            "reference": {"run_id": ref.get("run_id"), "revision_sha256": ref.get("revision_sha256")},
+            "reference": {"run_id": ref.get("run_id"), "revision_sha256": ref.get("revision_sha256"), "origin": origin},
             "analysis": an, "suggested_expectation": impact.expectation(an), "engine_invocations": 0}
 
 
@@ -587,13 +925,15 @@ def write_work_frame(root, sess):
     root = Path(root); lang = sess.get("language", "en"); slug = sess["slug"]
     if vela_state(root) == "absent":
         return None                                                    # no page in this installation
-    lt = _read_json(work_dir(root, slug) / "latest.json") or {}
+    lt = read_latest(root, sess)
     rev = (lt.get("revision_sha256") or "")[:12]
     frame = {"mode": "work", "slug": slug, "seq": lt.get("seq"), "state": lt.get("state"), "lang": lang,
              "texts": _texts(lang), "message": None, "chart": None, "chart_is_last_good": False}
     good = lt.get("last_good") or {}
     if lt.get("state") == "running":
         frame["message"] = _t("page.running", lang, rev=rev)
+    elif lt.get("state") == "interrupted":
+        frame["message"] = _t("page.interrupted", lang, rev=rev)
     elif lt.get("state") == "failed":
         msg = ((lt.get("error") or {}).get("message") or lt.get("execution_status") or "?")[:400]
         frame["message"] = _t("page.failed", lang, rev=rev, msg=msg)
@@ -605,12 +945,12 @@ def write_work_frame(root, sess):
         if model:
             frame["chart"] = model
             frame["chart_is_last_good"] = lt.get("state") != "ok" or good.get("run_id") != lt.get("run_id")
-            if frame["chart_is_last_good"] and lt.get("state") in ("failed", "refused"):
+            if frame["chart_is_last_good"] and lt.get("state") in ("failed", "refused", "interrupted"):
                 frame["message"] += " " + _t("page.last_good", lang, run=good["run_id"], rev=good["revision_sha256"][:12])
         else:
             frame["message"] = _t("page.refused", lang, code=refusal["code"],
                                   msg=annex_reader.refusal_message(refusal["code"], lang))
-    elif lt.get("state") in ("failed", "refused"):
+    elif lt.get("state") in ("failed", "refused", "interrupted"):
         frame["message"] += " " + _t("page.no_good", lang)
     _write_frame(view_dir(root, "work-%s" % slug), frame)
     return frame
@@ -764,6 +1104,8 @@ def open_view(root, run_dir=None, work=False, bar=None, lang="en", browser=True,
         sess = session(root)
         if not sess:
             raise ValueError("no session work target: run `local-test work` first")
+        if sess.get("unusable"):
+            raise ValueError(sess["unusable"]["reason"])
         d = view_dir(root, "work-%s" % sess["slug"]); write_work_frame(root, sess); lang = sess.get("language", lang)
         cfg = {"mode": "work", "lang": lang, "poll_ms": 500, "bar": bar, "texts": page_texts(lang)}
     else:
@@ -933,6 +1275,9 @@ def inspect(root, run_dir, bar=None, compare=None):
     ds = _read_json(run_dir / "dataset.json") or {}
     n = len(ds.get("bars") or [])
     bar = n - 1 if bar is None else int(bar)
+    if n and not 0 <= bar < n:
+        raise ValueError("bar %d is outside the dataset of run %s (bars 0 to %d): no value is read there"
+                         % (bar, rep.get("run_id"), n - 1))
     sc = (ds.get("descriptor") or {}).get("price_scale") or 1
     b = (ds.get("bars") or [])[bar] if 0 <= bar < n else None
     snap = run_dir / (lt.get("source_snapshot") or "")

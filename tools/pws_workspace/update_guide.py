@@ -230,6 +230,10 @@ def plan_summary(lang, p, got=None):
     if p.get("simulated"):
         change.append(i18n.t("guide.simulated", lang))
     change.append(i18n.t("pwsg.plan.files", lang, changed=len(up.get("changed") or []), retired=len(up.get("retired") or [])))
+    sv = p.get("same_version")
+    if sv:
+        change.append(i18n.t("pwsg.plan.same_version", lang, version=sv["version"], n=sv["files_differing"],
+                             commit=sv["package_source_commit"], built=sv["package_built_at"]))
     mig = p.get("migrations_may_apply")
     change.append(i18n.t("pwsg.plan.migrations_undeclared", lang) if mig is None
                   else i18n.t("pwsg.plan.migrations", lang, ids=", ".join(mig) or i18n.t("guide.none", lang)))

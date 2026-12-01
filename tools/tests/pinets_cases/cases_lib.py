@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Generic PineTS capability cases — shared library (no product dependency).
 
 TWO DIFFERENT THINGS LIVE SIDE BY SIDE, never to be confused:

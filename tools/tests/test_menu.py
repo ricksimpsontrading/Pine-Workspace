@@ -30,8 +30,11 @@ class TestMenu(unittest.TestCase):
     def test_empty_workspace_hides_work_and_quality(self):
         m = menu.build_menu(session.session_status(self.root))
         ids = [t["id"] for t in m["top"]]
-        self.assertEqual(ids, ["new", "maintenance"])
-        self.assertIn({"id": "work", "reason": i18n.t("menu.na.no_registered", "en")}, m["inapplicable"])
+        self.assertEqual(ids, ["develop", "maintenance"])                  # new and import stay offered
+        self.assertIn({"id": "lab", "reason": i18n.t("menu.na.no_registered", "en")}, m["inapplicable"])
+        self.assertEqual([o["id"] for s in m["top"][0]["children"] for o in s if o["kind"] == "action"],
+                         ["develop.new", "develop.import"])
+        self.assertEqual({h["id"] for h in m["top"][0]["hidden"]}, {"develop.modify", "develop.recall", "develop.docs"})
         self.assertEqual(m["language"], "en")
 
     def test_single_registered_script_direct_but_explicit(self):
@@ -41,14 +44,14 @@ class TestMenu(unittest.TestCase):
         self.assertEqual(m["language"], "fr")
         self.assertEqual(m["single_script"]["slug"], "solo")
         self.assertIn("solo (Indicateur, COMMERCIAL)", m["single_script_label"])
-        work = find(m["top"], "work")
+        work = find(m["top"], "develop")
         self.assertIsNotNone(work)
         # action first (develop is the first option), script selection afterwards
         first_screen = work["children"][0]
-        self.assertEqual(first_screen[0]["id"], "work.develop")
+        self.assertEqual([o["id"] for o in first_screen], ["develop.modify", "develop.recall", "more", "back"])
         self.assertTrue(first_screen[0]["needs_script"])
-        self.assertEqual(find(m["top"], "work.docs")["route"], "pine-docs")
-        self.assertEqual(find(m["top"], "work.audit")["route"], "pine-audit")
+        self.assertEqual(find(m["top"], "develop.docs")["route"], "pine-docs")
+        self.assertEqual(find(m["top"], "quality.audit")["route"], "pine-audit")
 
     def test_every_screen_has_at_most_four_options(self):
         helpers.make_product_v2(self.root, slug="a")
@@ -75,7 +78,8 @@ class TestMenu(unittest.TestCase):
         self.assertEqual(m["scripts"], [])
         self.assertEqual(m["not_ready"][0]["slug"], "broken-one")
         self.assertEqual(m["not_ready"][0]["route"], "pine-onboard")
-        self.assertNotIn("work", [t["id"] for t in m["top"]])
+        self.assertNotIn("quality", [t["id"] for t in m["top"]])
+        self.assertIsNone(find(m["top"], "develop.modify"))
 
     def test_profiles_offered_with_library_rule(self):
         m = menu.build_menu(session.session_status(self.root))
@@ -137,9 +141,9 @@ class TestMenu(unittest.TestCase):
                         check(child)
             for top in m["top"]:
                 check(top)
-            self.assertEqual(find(m["top"], "new.import")["label"],
+            self.assertEqual(find(m["top"], "develop.import")["label"],
                              "Importer un script" if lang == "fr" else "Import a script")
-            self.assertEqual(find(m["top"], "work.audit")["label"],
+            self.assertEqual(find(m["top"], "quality.audit")["label"],
                              "Audit approfondi" if lang == "fr" else "Deep audit")
 
     def test_configuration_offers_every_setting_with_current_values(self):
@@ -150,9 +154,9 @@ class TestMenu(unittest.TestCase):
         cfg = find(m["top"], "maintenance.config")
         self.assertEqual(cfg["kind"], "submenu")
         settings = [o["id"] for screen in cfg["children"] for o in screen if o["kind"] == "setting"]
-        self.assertEqual(settings, ["config.language", "config.identity", "config.profile",
+        self.assertEqual(settings, ["config.language", "config.assist", "config.identity", "config.profile",
                                     "config.tvmode", "config.github", "config.cleanup"])
-        self.assertEqual(len(cfg["children"]), 3)                     # six settings, Back on each page
+        self.assertEqual(len(cfg["children"]), 3)                     # seven settings, Back on each page
         for screen in cfg["children"]:
             self.assertEqual(screen[-1]["id"], "back")
         lang_node = find(m["top"], "config.language")
@@ -203,9 +207,9 @@ class TestMenu(unittest.TestCase):
         self.assertEqual({o["slug"] for s in screens for o in s if o["kind"] == "script"},
                          {"solo", "b-two", "c-three", "d-four", "e-five"})
         # the action is still chosen first; the script comes afterwards
-        work = find(m["top"], "work")
-        self.assertEqual(work["children"][0][0]["id"], "work.develop")
-        self.assertTrue(find(m["top"], "work.develop")["needs_script"])
+        work = find(m["top"], "develop")
+        self.assertEqual(work["children"][0][0]["id"], "develop.modify")
+        self.assertTrue(find(m["top"], "develop.modify")["needs_script"])
         self.assertTrue(find(m["top"], "quality.release")["needs_script"])
 
 

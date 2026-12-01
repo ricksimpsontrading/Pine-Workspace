@@ -14,6 +14,7 @@ regression verdict, an accepted baseline, a TradingView validation or a calibrat
 """
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from . import live, qualify
@@ -128,16 +129,97 @@ def _series_inventory(run_dir):
     inv = {"bars": len(bars) if isinstance(bars, list) else 0,
            "report": {k: (len(v) if isinstance(v, list) else 0) for k, v in plots.items()}, "annex": {}}
     series = ann.get("series") if isinstance(ann.get("series"), list) else []
+    inv["fills"], inv["values"] = {}, {}
     for s_ in series:
         if isinstance(s_, dict) and isinstance(s_.get("key"), str):
             pts = s_.get("points")
             inv["annex"].setdefault(s_["key"], []).append(len(pts) if isinstance(pts, list) else 0)
+            if s_.get("kind") == "fill" and isinstance(s_.get("options"), dict):
+                o = s_["options"]
+                inv["fills"][s_["key"]] = {"plot1": o.get("plot1"), "plot2": o.get("plot2"), "color": o.get("color")}
+    for k, v in plots.items():                                     # values of the report, to tell defined bars apart
+        if isinstance(v, list):
+            inv["values"][k] = [p.get("v") if isinstance(p, dict) else None for p in v]
     return inv
+
+
+def _defined(v):
+    return v is not None and not (isinstance(v, float) and v != v)
+
+
+def _ranges(idx):
+    """Consecutive bar indices as [first, last] ranges."""
+    out = []
+    for i in idx:
+        if out and i == out[-1][1] + 1:
+            out[-1][1] = i
+        else:
+            out.append([i, i])
+    return out
+
+
+def _bar_counts(key, ref_inv, cur_inv):
+    """Bar by bar, from the series measured in both runs: no value in either run, a value in the
+    reference run only, in the result run only, or two values (equal or different). The runs record
+    values, not why a value is absent: no range is called initialisation."""
+    a, b = ref_inv.get("values", {}).get(key), cur_inv.get("values", {}).get(key)
+    if a is None or b is None or len(a) != len(b):
+        return None
+    da, db = [_defined(x) for x in a], [_defined(x) for x in b]
+    both = [i for i in range(len(a)) if da[i] and db[i]]
+    diff = [i for i in both if a[i] != b[i]]
+    ref_only = [i for i in range(len(a)) if da[i] and not db[i]]
+    res_only = [i for i in range(len(a)) if db[i] and not da[i]]
+    first = min(diff[:1] + ref_only[:1] + res_only[:1]) if diff or ref_only or res_only else None
+    return {"bars": len(a), "defined": len(both), "changed": len(diff),
+            "no_value": _ranges(i for i in range(len(a)) if not da[i] and not db[i]),
+            "reference_only": _ranges(ref_only), "result_only": _ranges(res_only),
+            "first_difference": first,
+            "first_difference_kind": None if first is None else ("reference-only" if first in ref_only[:1] else
+                                                                  "result-only" if first in res_only[:1] else "values"),
+            "first_value_difference": diff[0] if diff else None}
+
+
+def _bars_text(rs):
+    shown = ", ".join("%d" % x if x == y else "%d-%d" % (x, y) for x, y in rs[:3])
+    n = sum(y - x + 1 for x, y in rs)
+    return ("bar " if len(rs) == 1 and rs[0][0] == rs[0][1] else "bars ") + shown + (" … (%d bars in all)" % n if len(rs) > 3 else "")
+
+
+ONE_RUN = {"reference-only": "a value in the reference run only", "result-only": "a value in the result run only",
+           "values": "two different values"}
+
+
+def _observed_text(key, d, counts, n_bars):
+    if counts is None:
+        return ("changed, first divergence at bar %s" % d.get("first_index")) if d else \
+               "identical on the %d tested bars (measured in both results)" % n_bars
+    gaps = [("no value in either run at %s" % _bars_text(counts["no_value"])) if counts["no_value"] else None,
+            ("a value in the reference run only at %s" % _bars_text(counts["reference_only"])) if counts["reference_only"] else None,
+            ("a value in the result run only at %s" % _bars_text(counts["result_only"])) if counts["result_only"] else None]
+    gaps = [g for g in gaps if g]
+    if not d and counts["first_difference"] is None:
+        return "identical on the %d bars defined in both runs (measured in both results)%s" % (
+            counts["defined"], "".join("; " + g for g in gaps))
+    first = counts["first_difference"] if counts["first_difference"] is not None else (d or {}).get("first_index")
+    head = "changed on %d of the %d bars defined in both runs, first divergence at bar %s" % (counts["changed"], counts["defined"], first)
+    if not gaps:
+        return head
+    told = [] if d is None or d.get("first_index") in (None, first) else ["the comparison of the runs reports bar %s" % d["first_index"]]
+    fvd = (["first difference between two defined values at bar %d" % counts["first_value_difference"]]
+           if counts["first_value_difference"] is not None else ["no difference between two defined values"])
+    return "%s (%s); %s" % (head, ONE_RUN[counts["first_difference_kind"]] if counts["first_difference_kind"] else "?",
+                            "; ".join(gaps + fvd + told))
 
 
 def _proof(key, facet, ref_inv, cur_inv, ref_id, cur_id):
     """None when the output is identifiable once in both results and covered on every bar announced
     by both datasets; otherwise the exact limit, naming the runs concerned."""
+    if re.fullmatch(r"[A-Za-z_]\w*@\d+", key or ""):        # an output reported by its call site (no unique literal title)
+        return {"output": key, "kind": "unidentified",
+                "limit": "no unique literal title: the series of %s cannot be identified in the runs (an output without a "
+                         "title, or sharing its title, is named by the engine in an order PWS does not establish); its effect "
+                         "is not measured — give it a unique title to measure it" % key}
     sides = (("reference", ref_id, ref_inv), ("result", cur_id, cur_inv))
     absent, ambiguous, partial = [], [], []
     for role, rid, inv in sides:
@@ -171,6 +253,36 @@ def _proof(key, facet, ref_inv, cur_inv, ref_id, cur_id):
     return None
 
 
+def output_facts(q, cw, res, key, facet="values"):
+    """What was measured for ONE output between the compared runs, from their files only (no program
+    started): whether its effect is measured at all, and if so the observed text and the bars."""
+    ref_id, cur_id = cw.get("run_id"), res.get("run_id")
+    ref_inv, cur_inv = _series_inventory(cw.get("run_dir")), _series_inventory(res.get("run_dir"))
+    limit = _proof(key, facet, ref_inv, cur_inv, ref_id, cur_id)
+    if limit:
+        return {"measured": False, "observed": "not comparable: " + limit["limit"], "limit": limit}
+    changed = {d["series"]: d for d in q.get("divergences") or []}
+    for c in (q.get("compare_runs") or {}).get("changed") or []:
+        if c.get("plot") and c["plot"] not in changed:
+            changed[c["plot"]] = {"series": c["plot"], "first_index": c.get("first_divergence_index"), "from": "reports"}
+    fa, fb = ref_inv.get("fills", {}).get(key), cur_inv.get("fills", {}).get(key)
+    if fa and fb:
+        ends = [e for e in (fb.get("plot1"), fb.get("plot2")) if e]
+        moved = [e for e in ends if changed.get(e)]
+        return {"measured": True, "changed": bool(moved) or fa.get("color") != fb.get("color"),
+                "observed": "fill: its geometry is the band between %s (%s); its colour %s" % (
+                    " and ".join(ends), "; ".join("%s %s" % (e, _observed_text(e, changed.get(e), _bar_counts(e, ref_inv, cur_inv), cur_inv["bars"]))
+                                                   for e in ends),
+                    "is identical" if fa.get("color") == fb.get("color") else "differs: %s -> %s" % (fa.get("color"), fb.get("color")))}
+    d, counts = changed.get(key), _bar_counts(key, ref_inv, cur_inv)
+    out = {"measured": True, "changed": bool(d) or bool(counts and counts["first_difference"] is not None),
+           "observed": _observed_text(key, d, counts, cur_inv["bars"])}
+    if counts:
+        out["bars"] = {k: counts[k] for k in ("no_value", "reference_only", "result_only", "defined", "changed",
+                                              "first_difference", "first_difference_kind", "first_value_difference")}
+    return out
+
+
 def _per_output(out, exp, q, cw, res, facts):
     """D2: what each output did against what the static impact predicted for this revision
     (`expect --from-impact`). An equality is stated only when the output is identifiable once in both
@@ -186,7 +298,22 @@ def _per_output(out, exp, q, cw, res, facts):
     ref_id, cur_id = cw.get("run_id"), res.get("run_id")
     ref_inv, cur_inv = _series_inventory(cw.get("run_dir")), _series_inventory(res.get("run_dir"))
     n_bars = cur_inv["bars"]
-    observed, violations, uncertain_changed, unproven = [], [], [], []
+    holder = exp.get("declared_by_holder")
+    kept = set((holder or {}).get("unchanged") or [])
+    if holder is None:
+        out["expectation_origin"] = {
+            "holder_declaration_recorded": False,
+            "note": "this expectation was recorded without the holder's declaration kept apart from the impact suggestion: "
+                    "unchanged (%s) and change (%s) merge both; no contradiction with the holder's word is established from "
+                    "it, and the per-output reading follows the impact prediction" % (
+                        ", ".join(exp.get("unchanged") or []) or "none", ", ".join(exp.get("change") or []) or "none")}
+    else:
+        out["expectation_origin"] = {
+            "holder_declaration_recorded": True, "declared_by_holder": holder,
+            "added_by_impact": {"unchanged": sorted(set(exp.get("unchanged") or []) - kept),
+                                "change": sorted(set(exp.get("change") or []) - set(holder.get("change") or [])),
+                                "may_change": exp.get("may_change") or []}}
+    observed, violations, uncertain_changed, unproven, contradictions, counts_of = [], [], [], [], [], {}
     for key, pred in sorted(exp["outputs"].items()):
         because = next((x.get("because") for x in exp.get("impact") or [] if x.get("output") == key), None)
         row = {"output": key, "predicted": pred["status"], "because": because, "facet": pred["facet"]}
@@ -194,15 +321,41 @@ def _per_output(out, exp, q, cw, res, facts):
         if limit:
             row["observed"] = "not comparable: " + limit["limit"]
             unproven.append(limit); observed.append(row); continue
+        fa, fb = ref_inv.get("fills", {}).get(key), cur_inv.get("fills", {}).get(key)
+        if fa and fb:                                  # a fill records no value: its ends and its colour say what changed
+            ends = [e for e in (fb.get("plot1"), fb.get("plot2")) if e]
+            parts = ["%s %s" % (e, _observed_text(e, changed.get(e), _bar_counts(e, ref_inv, cur_inv), n_bars)) for e in ends]
+            colour = ("identical in both runs (%s)" % fb.get("color")) if fa.get("color") == fb.get("color") else \
+                     "differs: %s -> %s" % (fa.get("color"), fb.get("color"))
+            row["observed"] = ("fill: it records no value of its own; its geometry is the band between %s — %s; its colour is %s"
+                               % (" and ".join(ends), "; ".join(parts), colour))
+            moved = [e for e in ends if changed.get(e)]
+            row["geometry_changed"] = bool(moved); row["colour_changed"] = fa.get("color") != fb.get("color")
+            if pred["status"] == "stays-identical" and (moved or row["colour_changed"]):
+                violations.append(key); row["note"] = "predicted to stay identical"
+                if moved:
+                    divs.setdefault(key, changed[moved[0]])
+            elif pred["status"] == "may-change" and not moved and not row["colour_changed"]:
+                row["note"] = "depends on the change but stays identical on these bars (not an anomaly)"
+            if pred["facet"] in kept and (moved or row["colour_changed"]):
+                contradictions.append(key); row["announced_unchanged_by_holder"] = True
+                if moved:
+                    divs.setdefault(key, changed[moved[0]]); counts_of[key] = _bar_counts(moved[0], ref_inv, cur_inv)
+            observed.append(row); continue
         d = changed.get(key)
-        row["observed"] = ("changed, first divergence at bar %s" % d.get("first_index")) if d else \
-                          "identical on the %d tested bars (measured in both results)" % n_bars
+        counts = _bar_counts(key, ref_inv, cur_inv)
+        row["observed"] = _observed_text(key, d, counts, n_bars)
+        if counts and (counts["no_value"] or counts["reference_only"] or counts["result_only"]):
+            row["bars"] = {k: counts[k] for k in ("no_value", "reference_only", "result_only", "defined", "changed",
+                                                  "first_difference", "first_difference_kind", "first_value_difference")}
         if pred["status"] == "may-change" and not d:
             row["note"] = "depends on the change but stays identical on these bars (not an anomaly)"
         if pred["status"] == "stays-identical" and d:
             violations.append(key); row["note"] = "predicted to stay identical"
         if pred["status"] == "uncertain" and d:
             uncertain_changed.append(key); row["note"] = "relation uncertain: interpret before concluding"
+        if pred["facet"] in kept and d:
+            contradictions.append(key); row["announced_unchanged_by_holder"] = True; counts_of[key] = counts
         observed.append(row)
     unpredicted = sorted(k for k in changed if k not in exp["outputs"])
     out["outputs_observed"] = observed
@@ -211,6 +364,42 @@ def _per_output(out, exp, q, cw, res, facts):
     if (exp.get("impact_reference") or {}).get("run_id") not in (None, ref_id):
         out["missing"].append("the impact was analysed against run %s but the result is compared with run %s"
                               % (exp["impact_reference"]["run_id"], ref_id))
+    if contradictions:
+        # the holder's word comes before the prediction: an output whose facet the holder declared unchanged differs.
+        # The prediction stays beside it to explain the gap; the verdict remains Claude Code's.
+        timed = sorted(contradictions, key=lambda k: (divs[k]["first_index"] if divs.get(k) else float("inf"), k))
+        key = timed[0]; pred = exp["outputs"][key]; d = divs.get(key)
+        pred_why = next((r.get("because") for r in exp.get("impact") or [] if r.get("output") == key), None)
+        said = "%s differs although the holder declared %s unchanged; the impact prediction was %s%s" % (
+            key, pred["facet"], pred["status"],
+            " (%s)" % ("; ".join(pred_why) if isinstance(pred_why, list) else pred_why) if pred_why else "")
+        common = {"output": key, "runs": {"reference": ref_id, "result": cur_id},
+                  "contradiction": {"output": key, "facet": pred["facet"], "declared_by_holder": holder,
+                                    "predicted": pred["status"], "because": pred_why},
+                  "also_announced_unchanged_but_changed": timed[1:], "also_not_comparable": unproven,
+                  "judgement": "the verdict (EXPECTED / UNEXPECTED / UNRESOLVED) is Claude Code's, against the holder's "
+                               "declaration and the impact inventory"}
+        if not d:
+            out["missing"].append("bar impossible to determine for %s: no divergence in the checked annexes" % key)
+            out["next_check"] = dict(common, kind="review-output", reason=said)
+            return out
+        facts_at, err = _bar_facts(cw.get("run_dir"), res.get("run_dir"), d)
+        if not facts_at:
+            out["missing"].append(err); out["next_check"] = dict(common, kind="review-output", reason="%s; %s" % (said, err))
+            return out
+        c = counts_of.get(key) or {}
+        first = "first established divergence at bar %d" % d["first_index"]
+        if c.get("first_difference") == d["first_index"]:
+            first += {"reference-only": " (a value in the reference run only)", "result-only": " (a value in the result run only)",
+                      "values": " (two defined values)"}.get(c.get("first_difference_kind"), "")
+        if c.get("first_value_difference") not in (None, d["first_index"]):
+            first += "; first difference between two defined values at bar %d" % c["first_value_difference"]
+        out["next_check"] = dict(common, kind="read-bar", series=key, bar=d["first_index"], at_bar=facts_at,
+                                 reason="%s; %s" % (said, first),
+                                 command=CMD + "inspect --run-id %s --bar %d --compare-run-id %s" % (cur_id, d["first_index"], ref_id))
+        if c:
+            out["next_check"]["bars"] = {k: c.get(k) for k in ("first_difference", "first_difference_kind", "first_value_difference")}
+        return out
     for keys, why in ((violations, "was predicted to stay identical"), (uncertain_changed, "changed although its relation to the edit is uncertain")):
         for key in keys:
             d = divs.get(key)
@@ -229,14 +418,32 @@ def _per_output(out, exp, q, cw, res, facts):
                                  "also_not_comparable": unproven,
                                  "command": CMD + "inspect --run-id %s --bar %d --compare-run-id %s" % (cur_id, d["first_index"], ref_id)}
             return out
+    unidentified = [u["output"] for u in unproven if u.get("kind") == "unidentified"]
+    if unpredicted and unidentified and len(unpredicted) <= len(unidentified):
+        # series the engine names by call order (#0, plotshape#0, Line#1): they may be the outputs reported by
+        # their call site; PWS does not pair them, so nothing is concluded for either
+        pairing = ("changed series %s may correspond to the outputs reported by call site %s (no unique literal title); "
+                   "PWS does not pair them, so their effect is not established" % (", ".join(unpredicted), ", ".join(unidentified)))
+        out["missing"] += ["%s: %s" % (u["output"], u["limit"]) for u in unproven] + [pairing]
+        out["next_check"] = {"kind": "incomplete-proof", "outputs": unidentified, "unpaired_series": unpredicted,
+                             "runs": {"reference": ref_id, "result": cur_id},
+                             "reason": pairing + "; give these outputs a unique title to measure them"}
+        return out
     if unpredicted:
         out["next_check"] = {"kind": "review-output", "outputs": unpredicted, "also_not_comparable": unproven,
                              "reason": "outputs changed that the impact analysis did not list: %s" % ", ".join(unpredicted)}
         return out
     for facet in ("objects", "styles"):
-        if facet in facts["declared_unchanged_but_changed"]:
+        # a change the impact analysis did not announce is reviewed as one announced unchanged:
+        # outputs behaving as predicted say nothing about drawing objects or styles
+        if facet in facts["declared_unchanged_but_changed"] or facet in facts["observed_not_declared"]:
+            why = ("expected to stay unchanged" if facet in facts["declared_unchanged_but_changed"]
+                   else "neither expected to change nor announced by the impact analysis")
             out["next_check"] = {"kind": "review-%s" % facet, "also_not_comparable": unproven,
-                                 "reason": "%s differ although not expected: %s" % (facet, "; ".join(q["facets"][facet]))}
+                                 "runs": {"reference": ref_id, "result": cur_id},
+                                 "reason": "%s differ although %s: %s%s" % (facet, why, "; ".join(q["facets"][facet]),
+                                                                           " (final state only: no bar can be assigned)"
+                                                                           if facet == "objects" else "")}
             return out
     if unproven:
         out["missing"] += ["%s: %s" % (u["output"], u["limit"]) for u in unproven]
@@ -372,6 +579,36 @@ def _not_comparable(out, exp, q, cw, res, comp, root):
     return out
 
 
+def _earlier_version_state(out, st, res, root):
+    """latest.json written by an earlier version of PWS: no qualification was recorded for this
+    result. That is not 'no earlier result': the session's run folders are read, and the newest
+    earlier successful result of another revision is proposed only when it is comparable with this
+    result now. Nothing is computed; the comparison itself is the holder's or Claude Code's call."""
+    hist = live.history_reference(root, st["session"], res)
+    out["missing"].append("this result was recorded by an earlier version of PWS: latest.json has no qualification, so no "
+                          "comparison was made when it was computed; %d earlier successful result(s) of other revisions "
+                          "exist in this session" % hist["earlier_results"])
+    if hist["reference"]:
+        ref = hist["reference"]
+        out["reference"] = {"run_id": ref["run_id"], "revision_sha256": ref["revision_sha256"], "timestamp": ref["timestamp"],
+                            "origin": "session history (not a recorded qualification)"}
+        out["next_check"] = {"kind": "compare-with-earlier-result", "reference": out["reference"],
+                             "comparability": hist["comparability"], "not_comparable": hist["not_comparable"],
+                             "reason": "no qualification was recorded for this result; the newest earlier successful result of "
+                                       "another revision, %s (revision %s), is comparable with it now: read both side by side "
+                                       "(files only, no computation)" % (ref["run_id"], (ref["revision_sha256"] or "?")[:12]),
+                             "command": CMD + "inspect --run-id %s --compare-run-id %s" % (res.get("run_id"), ref["run_id"])}
+        return out
+    if hist["not_comparable"]:
+        out["missing"] += [n["explanation"] for n in hist["not_comparable"]]
+        out["next_check"] = {"kind": "not-comparable", "not_comparable": hist["not_comparable"],
+                             "reason": "the earlier successful results of this session are not comparable with this result: %s"
+                                       % "; ".join("%s (%s)" % (n["run_id"], ", ".join(n["reasons"])) for n in hist["not_comparable"])}
+        return out
+    out["next_check"] = {"kind": "none-possible", "reason": "no earlier successful result of another revision in this session"}
+    return out
+
+
 def _for_result(st, lt, exp, root=None):
     """Recommendation about the last finished result (whatever its revision)."""
     res = st.get("result") or {}
@@ -390,6 +627,8 @@ def _for_result(st, lt, exp, root=None):
                              "command": CMD + "inspect --work"}
         return out
     q = lt.get("qualification") if (lt.get("result") or {}).get("run_id") == res.get("run_id") else None
+    if not q and "qualification" not in lt and root is not None and st.get("session"):
+        return _earlier_version_state(out, st, res, root)
     if not q:
         out["missing"].append("no comparable reference: no earlier successful result in this session to compare with")
         out["next_check"] = {"kind": "none-possible", "reason": "nothing to compare this result with"}
@@ -496,7 +735,7 @@ def next_check(root, wait=0):
     if not st.get("ok"):
         return dict(base, ok=False, missing=["no local test session: start one with %swork --slug <slug> --dataset <path>" % CMD])
     wd = live.work_dir(root, st["session"]["slug"])
-    lt = _read(wd / "latest.json") or {}
+    lt = live.read_latest(root, st["session"])
     exps = _read(wd / live.EXPECT) or {}
     req = st["requested"]["revision_sha256"]
     out = dict(base, ok=True, work_source=st["session"]["work_source"], requested_revision=req, fresh=st["fresh"],
@@ -507,7 +746,27 @@ def next_check(root, wait=0):
                    next_check={"kind": "wait", "reason": "the first computation is not finished",
                                "command": CMD + "status --wait 120"})
         return out
-    rec = _for_result(st, lt, exps.get(st["result"]["revision_sha256"]), root=root)
+    exp = exps.get(st["result"]["revision_sha256"])
+    q = lt.get("qualification") if (lt.get("result") or {}).get("run_id") == st["result"].get("run_id") else None
+    cw = (q or {}).get("compared_with") or {}
+    not_applicable = None
+    if exp and cw.get("run_id"):
+        # an expectation is declared against one reference; after a return to an earlier revision the result may be
+        # compared with another one, to which it does not apply
+        for key in ("reference", "impact_reference"):
+            declared = exp.get(key) if isinstance(exp.get(key), dict) else {}
+            if key in exp and declared.get("revision_sha256") != cw.get("revision_sha256"):
+                not_applicable = ("the expectation of revision %s was declared against %s; the result is compared with "
+                                  "revision %s (run %s): it does not apply to this comparison; declare it again" % (
+                                      (st["result"]["revision_sha256"] or "?")[:12],
+                                      "revision %s (run %s)" % ((declared.get("revision_sha256") or "?")[:12], declared.get("run_id"))
+                                      if declared else "no reference result", (cw.get("revision_sha256") or "?")[:12], cw.get("run_id")))
+                exp = None
+                break
+    rec = _for_result(st, lt, exp, root=root)
+    if not_applicable:
+        rec["missing"].insert(0, not_applicable)
+        rec["expectation_not_applicable"] = not_applicable
     if st["fresh"]:
         out.update(applies_to_requested=True, **rec)
         return out

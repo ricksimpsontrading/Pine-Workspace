@@ -1,0 +1,9 @@
+//@version=6
+indicator("Demo moved line", overlay = true)
+var line l = na
+if bar_index == 90
+    l := line.new(bar_index, close, bar_index + 30, close)
+if bar_index == 150
+    line.set_xy1(l, bar_index, close)
+    line.set_xy2(l, bar_index + 30, close)
+plot(close, "Close")

@@ -667,6 +667,9 @@ def coherence_problems(script_kind, profile, lic, pub):
         divergent.append("grant %r" % lic["grant"])
     if profile in ("FREE", "PRIVATE") and lic["access"] == "paid":
         divergent.append("access 'paid'")
+    # PRIVATE and COMMERCIAL keep the source closed by default: a public source there is said, never assumed
+    if profile in ("PRIVATE", "COMMERCIAL") and lic["source_visibility"] == "public" and not imported:
+        divergent.append("source_visibility 'public' (the source may be published, e.g. by a GitHub export)")
     if divergent:
         problems.append(("PROFILE_AXES_DIVERGENCE", "WARNING",
                          "profile %s and the licence axes describe different regimes (%s): the "

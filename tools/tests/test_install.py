@@ -40,6 +40,7 @@ class TestInstaller(unittest.TestCase):
         cls.home.mkdir()
         cls.target = base / "My Pine Workspace"
         cls.env = dict(os.environ, HOME=str(cls.home), PYTHONDONTWRITEBYTECODE="1", PWS_INSTALL_SKIP_COMPONENTS="1")
+        cls.env.pop("XDG_CONFIG_HOME", None)      # the record follows the isolated HOME
         cls.first = cls._install(cls.target, "en")
 
     @classmethod
@@ -175,6 +176,53 @@ class TestInstaller(unittest.TestCase):
                            cwd=str(base), env=self._own_env(), capture_output=True, text=True, input="", timeout=120)
         self.assertEqual(r.returncode, 1)
         self.assertFalse((base / "no yes").exists())
+
+    def _record_of(self, home):
+        return Path(home) / ".config" / "pine-workspace" / "install.json"
+
+    def test_no_record_writes_nothing_in_the_home_folder(self):
+        env = self._own_env()
+        target = Path(self.shared.name) / "trial no record"
+        r = self._run_from(self.package, target, "--language", "en", "--yes", "--no-record", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((target / "pws.config.json").is_file())
+        self.assertFalse((Path(env["HOME"]) / ".config").exists())
+        self.assertIn("not recorded", r.stdout)
+
+    def test_xdg_config_home_is_honoured_for_the_record(self):
+        env = self._own_env()
+        xdg = Path(self.shared.name) / "xdg config"
+        env["XDG_CONFIG_HOME"] = str(xdg)
+        target = Path(self.shared.name) / "trial xdg"
+        r = self._run_from(self.package, target, "--language", "en", "--yes", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rec = xdg / "pine-workspace" / "install.json"
+        self.assertEqual(json.loads(rec.read_text(encoding="utf-8"))["path"], str(target))
+        self.assertFalse(self._record_of(env["HOME"]).exists())
+
+    def test_a_valid_pointer_to_another_installation_is_kept_unless_replacement_is_asked(self):
+        env = self._own_env()
+        rec = self._record_of(env["HOME"])
+        rec.parent.mkdir(parents=True)
+        original = json.dumps({"path": str(self.target), "installed_at_version": "2.3.0", "language": "en"}) + "\n"
+        rec.write_text(original, encoding="utf-8")
+        trial = Path(self.shared.name) / "trial kept pointer"
+        r = self._run_from(self.package, trial, "--language", "en", "--yes", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((trial / "pws.config.json").is_file())        # the installation itself is complete
+        self.assertEqual(rec.read_text(encoding="utf-8"), original)    # the real installation's pointer is kept
+        self.assertIn("--replace-record", r.stdout)
+        trial2 = Path(self.shared.name) / "trial replaced pointer"
+        r = self._run_from(self.package, trial2, "--language", "en", "--yes", "--replace-record", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(rec.read_text(encoding="utf-8"))["path"], str(trial2))
+        # a pointer to a folder that is no installation is replaced as before
+        rec.write_text(json.dumps({"path": str(Path(self.shared.name) / "gone")}), encoding="utf-8")
+        trial3 = Path(self.shared.name) / "trial stale pointer"
+        r = self._run_from(self.package, trial3, "--language", "en", "--yes", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(rec.read_text(encoding="utf-8"))["path"], str(trial3))
+
 
 if __name__ == "__main__":
     unittest.main()

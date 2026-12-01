@@ -1,0 +1,12 @@
+{
+ "schema": "pws-replay-definition-v1",
+ "name": "moved-line",
+ "question": {"fr": "Où était la ligne à la clôture de la bougie %d ?", "en": "Where was the line at the close of bar %d?"},
+ "source": "moved-line.pine",
+ "witness_series": "Close",
+ "family": "lines",
+ "parent": {"id": "lcg-7-500", "spec": {"generator": "lcg-ohlcv-v1", "seed": 7, "bars": 500, "base_cents": 10000, "vol_cents": 150},
+            "expected_sha256": "65bb3837349c878e427ddde6da3a6ba89c836878dcb19c8de1db1c8833f16b9b"},
+ "default_bar": 100,
+ "budget": {"planned": 2, "ceiling": 3}
+}

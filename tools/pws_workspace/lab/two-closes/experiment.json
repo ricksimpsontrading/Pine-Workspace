@@ -1,0 +1,529 @@
+{
+ "schema": "pws-experiment-definition-v1",
+ "name": "two-closes",
+ "question": {
+  "fr": "Exiger deux clôtures consécutives du même côté de zéro réduit-il les basculements en régime latéral, et quel retard observe-t-on en tendance ?",
+  "en": "Does requiring two consecutive closes on the same side of zero reduce the flips in a range regime, and what lag is observed in a trend?"
+ },
+ "versions": {
+  "reference": {
+   "file": "reference.pine",
+   "label": "EMA 10/30, signe du Spread",
+   "label_en": "EMA 10/30, sign of Spread",
+   "output": "Spread",
+   "independent": {
+    "kind": "ema_spread",
+    "fast": 10,
+    "slow": 30
+   }
+  },
+  "variant": {
+   "file": "variant.pine",
+   "label": "EMA 10/30, deux clôtures",
+   "label_en": "EMA 10/30, two closes",
+   "output": "State",
+   "independent": {
+    "kind": "ema_spread_two_closes",
+    "fast": 10,
+    "slow": 30
+   }
+  }
+ },
+ "output": null,
+ "independent_formula": "Spread = EMA(close, 10) - EMA(close, 30), EMA seeded with the SMA of its first `length` closes; State recomputed from the sides of that Spread by the variant rules",
+ "variant_rules": {
+  "side": {
+   "fr": "+1 si Spread > 0, -1 si Spread < 0, aucun côté si Spread vaut 0 ou est absent",
+   "en": "+1 if Spread > 0, -1 if Spread < 0, no side if Spread is 0 or absent"
+  },
+  "initial_state": {
+   "fr": "0 = aucune position, jusqu'à la première acceptation",
+   "en": "0 = no position, until the first acceptance"
+  },
+  "acceptance": {
+   "fr": "à la bougie i si le côté de i est celui de i-1, que ce côté existe et diffère de l'état de i-1 ; l'état prend ce côté à la bougie i",
+   "en": "at bar i iff the side of i equals the side of i-1, that side exists and differs from the state of i-1; the state takes that side at bar i"
+  },
+  "first_position": {
+   "fr": "acceptation depuis l'état 0 : prise de position, jamais comptée comme un basculement",
+   "en": "acceptance from state 0: a first position taking, never counted as a flip"
+  },
+  "change": {
+   "fr": "acceptation de +1 vers -1 ou de -1 vers +1 : basculement accepté ; première clôture = bougie i-1, seconde clôture (celle qui déclenche) = bougie i",
+   "en": "acceptance from +1 to -1 or -1 to +1: accepted flip; first close = bar i-1, second close (the trigger) = bar i"
+  },
+  "zero_or_absent": {
+   "fr": "une bougie sans côté interrompt une suite de clôtures : elle n'est ni première ni seconde clôture",
+   "en": "a bar without a side breaks a run of closes: it is neither a first nor a second close"
+  }
+ },
+ "series": [
+  {
+   "id": "S0-7",
+   "scenario": "S0",
+   "role": "development",
+   "measure": "flips",
+   "spec": {
+    "generator": "lcg-ohlcv-v1",
+    "seed": 7,
+    "bars": 500,
+    "base_cents": 10000,
+    "vol_cents": 150
+   }
+  },
+  {
+   "id": "S1-101",
+   "scenario": "S1",
+   "role": "development",
+   "measure": "flips",
+   "expected_regime": "range",
+   "spec": {
+    "generator": "pws-regime-ohlcv-v1",
+    "seed": 101,
+    "base_cents": 10000,
+    "vol_cents": 150,
+    "segments": [
+     {
+      "kind": "range",
+      "bars": 480,
+      "revert_pct": 10
+     }
+    ]
+   }
+  },
+  {
+   "id": "S1-102",
+   "scenario": "S1",
+   "role": "development",
+   "measure": "flips",
+   "expected_regime": "range",
+   "spec": {
+    "generator": "pws-regime-ohlcv-v1",
+    "seed": 102,
+    "base_cents": 10000,
+    "vol_cents": 150,
+    "segments": [
+     {
+      "kind": "range",
+      "bars": 480,
+      "revert_pct": 10
+     }
+    ]
+   }
+  },
+  {
+   "id": "S2-111",
+   "scenario": "S2",
+   "role": "development",
+   "measure": "lag",
+   "expected_regime": "trend",
+   "spec": {
+    "generator": "pws-regime-ohlcv-v1",
+    "seed": 111,
+    "base_cents": 10000,
+    "vol_cents": 150,
+    "segments": [
+     {
+      "kind": "range",
+      "bars": 240,
+      "revert_pct": 10
+     },
+     {
+      "kind": "trend",
+      "bars": 160,
+      "drift_cents": 45
+     }
+    ]
+   }
+  },
+  {
+   "id": "S2-112",
+   "scenario": "S2",
+   "role": "development",
+   "measure": "lag",
+   "expected_regime": "trend",
+   "spec": {
+    "generator": "pws-regime-ohlcv-v1",
+    "seed": 112,
+    "base_cents": 10000,
+    "vol_cents": 150,
+    "segments": [
+     {
+      "kind": "range",
+      "bars": 240,
+      "revert_pct": 10
+     },
+     {
+      "kind": "trend",
+      "bars": 160,
+      "drift_cents": 45
+     }
+    ]
+   }
+  },
+  {
+   "id": "S3-121",
+   "scenario": "S3",
+   "role": "development",
+   "measure": "lag",
+   "expected_regime": "trend",
+   "spec": {
+    "generator": "pws-regime-ohlcv-v1",
+    "seed": 121,
+    "base_cents": 10000,
+    "vol_cents": 150,
+    "segments": [
+     {
+      "kind": "range",
+      "bars": 240,
+      "revert_pct": 10
+     },
+     {
+      "kind": "trend",
+      "bars": 160,
+      "drift_cents": -45
+     }
+    ]
+   }
+  },
+  {
+   "id": "S3-122",
+   "scenario": "S3",
+   "role": "development",
+   "measure": "lag",
+   "expected_regime": "trend",
+   "spec": {
+    "generator": "pws-regime-ohlcv-v1",
+    "seed": 122,
+    "base_cents": 10000,
+    "vol_cents": 150,
+    "segments": [
+     {
+      "kind": "range",
+      "bars": 240,
+      "revert_pct": 10
+     },
+     {
+      "kind": "trend",
+      "bars": 160,
+      "drift_cents": -45
+     }
+    ]
+   }
+  },
+  {
+   "id": "S1-R301",
+   "scenario": "S1",
+   "role": "reserved",
+   "measure": "flips",
+   "expected_regime": "range",
+   "spec": {
+    "generator": "pws-regime-ohlcv-v1",
+    "seed": 301,
+    "base_cents": 10000,
+    "vol_cents": 150,
+    "segments": [
+     {
+      "kind": "range",
+      "bars": 480,
+      "revert_pct": 10
+     }
+    ]
+   }
+  },
+  {
+   "id": "S2-R311",
+   "scenario": "S2",
+   "role": "reserved",
+   "measure": "lag",
+   "expected_regime": "trend",
+   "spec": {
+    "generator": "pws-regime-ohlcv-v1",
+    "seed": 311,
+    "base_cents": 10000,
+    "vol_cents": 150,
+    "segments": [
+     {
+      "kind": "range",
+      "bars": 240,
+      "revert_pct": 10
+     },
+     {
+      "kind": "trend",
+      "bars": 160,
+      "drift_cents": 45
+     }
+    ]
+   }
+  },
+  {
+   "id": "S3-R321",
+   "scenario": "S3",
+   "role": "reserved",
+   "measure": "lag",
+   "expected_regime": "trend",
+   "spec": {
+    "generator": "pws-regime-ohlcv-v1",
+    "seed": 321,
+    "base_cents": 10000,
+    "vol_cents": 150,
+    "segments": [
+     {
+      "kind": "range",
+      "bars": 240,
+      "revert_pct": 10
+     },
+     {
+      "kind": "trend",
+      "bars": 160,
+      "drift_cents": -45
+     }
+    ]
+   }
+  }
+ ],
+ "scenarios": {
+  "S0": {
+   "fr": "témoin : marche aléatoire existante, régime par la règle seulement",
+   "en": "control: existing random walk, regime by the rule only"
+  },
+  "S1": {
+   "fr": "latéral par construction",
+   "en": "range by construction"
+  },
+  "S2": {
+   "fr": "hausse après un latéral (début à la bougie 240)",
+   "en": "up trend after a range (onset at bar 240)"
+  },
+  "S3": {
+   "fr": "baisse après un latéral (début à la bougie 240)",
+   "en": "down trend after a range (onset at bar 240)"
+  }
+ },
+ "seeds_seen_before_plan": [
+  {
+   "use": {
+    "fr": "étude de faisabilité (efficacité par blocs de 50 bougies)",
+    "en": "feasibility study (efficiency ratio per 50-bar block)"
+   },
+   "generator": "lcg-ohlcv-v1",
+   "seeds": [
+    7,
+    11,
+    13,
+    42,
+    99
+   ],
+   "draws": 2000
+  },
+  {
+   "use": {
+    "fr": "choix des paramètres (dérive et rappel ; un tirage par bougie, 400 bougies)",
+    "en": "parameter choice (drift and pull back; one draw per bar, 400 bars)"
+   },
+   "generator": "lcg",
+   "seeds": [
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110
+   ],
+   "draws": 400
+  },
+  {
+   "use": {
+    "fr": "expérience G1 ema-spread : séries de développement (régimes)",
+    "en": "G1 ema-spread experiment: development series (regimes)"
+   },
+   "generator": "pws-regime-ohlcv-v1",
+   "seeds": [
+    101,
+    102,
+    111,
+    112,
+    121,
+    122
+   ],
+   "draws": 1920
+  },
+  {
+   "use": {
+    "fr": "expérience G1 ema-spread : anciennes séries réservées, déjà examinées, hors campagne",
+    "en": "G1 ema-spread experiment: former reserved series, already examined, out of the campaign"
+   },
+   "generator": "pws-regime-ohlcv-v1",
+   "seeds": [
+    201,
+    211,
+    221
+   ],
+   "draws": 1920
+  }
+ ],
+ "regime_rule": {
+  "kind": "efficiency_ratio",
+  "window": 30,
+  "range_max": 0.2,
+  "trend_min": 0.35,
+  "label": "trailing: the window is the 30 moves ending at the bar; one label per bar"
+ },
+ "measures": {
+  "warm_up_bars": 180,
+  "trend_onset_bar": 240,
+  "confirm_bars": 10,
+  "min_regime_share": 0.6
+ },
+ "determinism_repeats": [
+  {
+   "series": "S1-101",
+   "versions": [
+    "variant"
+   ]
+  }
+ ],
+ "reuse": {
+  "experiment": "ema-spread/20261129T060858Z-7e7d4c71",
+  "version": "reference",
+  "series": [
+   "S0-7",
+   "S1-101",
+   "S1-102",
+   "S2-111",
+   "S2-112",
+   "S3-121",
+   "S3-122"
+  ],
+  "anchor": "docs/maintenance/2026-11-29-g1-experiment/outputs/reread-10008b2/experiment-files.sha"
+ },
+ "stop_on_execution_failure": true,
+ "hypotheses": {
+  "range": {
+   "fr": "La variante bascule strictement moins souvent que la référence sur les séries latérales.",
+   "en": "The variant flips strictly less often than the reference on the range series.",
+   "participating": {
+    "development": [
+     "S1-101",
+     "S1-102"
+    ],
+    "reserved": [
+     "S1-R301"
+    ]
+   },
+   "control": {
+    "series": [
+     "S0-7"
+    ],
+    "fr": "S0-7 est un témoin : mesuré et rapporté, jamais compté dans le verdict latéral.",
+    "en": "S0-7 is a control: measured and reported, never part of the range verdict."
+   }
+  },
+  "trend": {
+   "fr": "Question ouverte : quel retard observe-t-on en tendance ? Proposition à vérifier : l'écart de start_lag (variante - référence) ne dépasse pas une bougie.",
+   "en": "Open question: what lag is observed in a trend? Proposition to check: the start_lag difference (variant - reference) does not exceed one bar.",
+   "series": {
+    "development": [
+     "S2-111",
+     "S2-112",
+     "S3-121",
+     "S3-122"
+    ],
+    "reserved": [
+     "S2-R311",
+     "S3-R321"
+    ]
+   }
+  }
+ },
+ "verdict_rules": {
+  "en": {
+   "range_per_series": [
+    "strict_reduction: variant flips < reference flips on the same admissible bars",
+    "equality: equal",
+    "increase: variant flips > reference flips",
+    "insufficient: series left out (with its reason) or no admissible bar"
+   ],
+   "range_per_phase": [
+    "insufficient_evidence if a participating series is insufficient",
+    "else strict_reduction if all are",
+    "else equality if all are",
+    "else increase if all are",
+    "else mixed"
+   ],
+   "range_hypothesis": [
+    "not_established if the reserved verdict is insufficient_evidence",
+    "supported if the development and reserved verdicts are strict_reduction",
+    "refuted_on_reserved if the reserved verdict is equality or increase",
+    "not_established if the reserved verdict is strict_reduction and the development one is not"
+   ],
+   "range_magnitude": "flips, flips per 100 admissible bars, difference and relative reduction (reference - variant) / reference, per series and per phase; no threshold of usefulness",
+   "trend_measures": [
+    "accepted changes after the onset: first close bar and second close bar",
+    "first passage: first bar >= onset where the signal points in the trend direction (reference: sign of Spread; variant: State); lag = bar - onset",
+    "start and confirmation of the first run of confirm_bars bars of the trend sign (G1); differences only when both versions are confirmed"
+   ],
+   "trend_per_measure_and_phase": [
+    "not_measurable if no series has the difference",
+    "else more_than_one_bar if a difference exceeds one bar",
+    "else at_most_one_bar"
+   ],
+   "trend_development_vs_reserved": [
+    "not_established if either phase is not_measurable (the development fact is still reported)",
+    "found_again if both phases give the same category",
+    "not_found_again otherwise"
+   ],
+   "start_lag_proposition": "per series with both versions confirmed: holds if the start_lag difference <= 1, counterexample otherwise; not_measurable with the statuses when a version is not confirmed"
+  },
+  "fr": {
+   "range_per_series": [
+    "réduction stricte : moins de basculements pour la variante que pour la référence, sur les mêmes bougies admissibles",
+    "égalité : autant",
+    "hausse : plus de basculements pour la variante",
+    "insuffisante : série écartée (avec sa raison) ou aucune bougie admissible"
+   ],
+   "range_per_phase": [
+    "preuve insuffisante si une série du verdict est insuffisante",
+    "sinon réduction stricte si toutes le sont",
+    "sinon égalité si toutes le sont",
+    "sinon hausse si toutes le sont",
+    "sinon mixte"
+   ],
+   "range_hypothesis": [
+    "non établie si le verdict de la réserve est « preuve insuffisante »",
+    "soutenue si les verdicts de développement et de réserve sont « réduction stricte »",
+    "réfutée sur la réserve si le verdict de la réserve est « égalité » ou « hausse »",
+    "non établie si la réserve est en réduction stricte et le développement ne l'est pas"
+   ],
+   "range_magnitude": "basculements, basculements pour 100 bougies admissibles, différence et réduction relative (référence - variante) / référence, par série et par phase ; aucun seuil d'utilité",
+   "trend_measures": [
+    "basculements acceptés après le début : bougie de la première clôture et bougie de la seconde clôture",
+    "premier passage : première bougie à partir du début où le signal pointe dans le sens de la tendance (référence : signe du Spread ; variante : State) ; retard = bougie - début",
+    "début et confirmation de la première séquence de confirm_bars bougies du signe de la tendance (G1) ; écarts seulement si les deux versions sont confirmées"
+   ],
+   "trend_per_measure_and_phase": [
+    "non mesurable si aucune série n'a l'écart",
+    "sinon plus d'une bougie si un écart dépasse une bougie",
+    "sinon au plus une bougie"
+   ],
+   "trend_development_vs_reserved": [
+    "non établi si une des deux phases est non mesurable (le fait de développement reste rapporté)",
+    "retrouvé si les deux phases donnent la même catégorie",
+    "non retrouvé sinon"
+   ],
+   "start_lag_proposition": "pour chaque série où les deux versions sont confirmées : vérifiée si l'écart de start_lag est ≤ 1, contre-exemple sinon ; non mesurable, avec les statuts, si une version n'est pas confirmée"
+  }
+ },
+ "archive": "docs/research/experiments",
+ "budget": {
+  "planned": 14,
+  "ceiling": 16
+ },
+ "tolerance": {
+  "spread_abs": 1e-07
+ }
+}

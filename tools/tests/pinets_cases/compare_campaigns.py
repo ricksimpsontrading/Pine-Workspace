@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Compare two recorded campaigns, case by case.
 
 Used to confront a re-run with an earlier record of the SAME engine, or to

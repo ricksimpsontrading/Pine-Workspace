@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import config, core, scan, session, standard, tv_mode, version
 
-CRITICAL_SKILLS = ("pws", "tv-mode", "tv-validate", "pine-onboard", "pine-new",
+CRITICAL_SKILLS = ("pws", "tv-mode", "tv-validate", "pine-onboard", "pine-new", "pine-history",
                    "pine-develop", "pine-research", "pine-review", "pine-audit",
                    "pine-docs", "pine-local-test", "pine-release", "project-doctor")
 FLOATING_RANGE_RE = re.compile(r"^[~^]|^latest$|^\*$|[<>=|x ]")
@@ -143,6 +143,8 @@ def run_doctor(root):
         _add(results, "orphan-pine", "WARNING",
              "%s — run pine-onboard before substantive edits" % orphan)
 
+    _local_test_session_check(root, results)
+
     # Git facts — absence is a DEGRADED, understandable state (no local
     # history, no worktrees); every other function keeps working.
     g = core.git_state(root)
@@ -231,6 +233,25 @@ BASELINE_REQUIRED_FIELDS = (
 )
 ACCEPTANCE_BASES = ("TRADINGVIEW_VALIDATED_SOURCE", "RICK_EXPLICIT_ACCEPTANCE")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _local_test_session_check(root, results):
+    """The local-test session work target names files of THIS workspace (a copied or moved
+    workspace keeps the absolute paths of the old location). Reads session.json only."""
+    from . import live
+    try:
+        sess, problem = live.session_state(root)
+    except Exception as exc:  # noqa: BLE001 — a diagnostic never fails on an unreadable runtime file
+        _add(results, "local-test-session", "WARNING", "session file unreadable: %s" % exc)
+        return
+    if problem:
+        _add(results, "local-test-session", "WARNING", problem["reason"])
+    elif sess and sess.get("relocated"):
+        _add(results, "local-test-session", "WARNING",
+             "session recorded in another workspace (%s): its paths are read at their counterpart here; open a new "
+             "session to record this workspace's paths" % sess["relocated"]["from"])
+    else:
+        _add(results, "local-test-session", "OK", "no session" if not sess else "session paths inside the workspace")
 
 
 def _baseline_problems(product_dir, data):

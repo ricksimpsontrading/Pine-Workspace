@@ -16,6 +16,8 @@ Produire de la recherche actuelle, traçable et utile au script (spec §25). Dé
 
 ## Frontière
 
+Confidentiality: never put closed-source code, decisions or details of a PRIVATE or COMMERCIAL product, or personal data (identity, accounts, paths, e-mail addresses) into a web search, a fetched URL or a request to an agent; state the question in generic Pine terms and give an agent only what the question needs.
+
 Le benchmark n'autorise aucune réutilisation de code : frontière master §8.5 (implémentation originale ; provenance, licence, règles TradingView, accord explicite du titulaire). Les références étudiées sont tracées dans le run de recherche, jamais en crédits automatiques dans le script.
 
 ## Persistance

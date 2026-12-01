@@ -610,6 +610,18 @@ def plan(root, package_dir, origin=None, write=True, plan_file=None):
         notes = changelog_section(pkg.joinpath("CHANGELOG.md").read_text(encoding="utf-8", errors="replace"),
                                   version.normalized(target) or str(target)) or ""
     out["changes"] = notes.strip() or "not available for this package (no release notes, no CHANGELOG entry)"
+    # same number, other content: the number and the notes cannot tell this package from the installed version
+    out["same_version"] = None
+    differing = len(out["upgrade"]["changed"]) + len(out["upgrade"]["retired"])
+    if cmp == 0 and differing:
+        raw = pkg_manifest["raw"]
+        commit, built = raw.get("source_commit") or "unknown", raw.get("built_at") or "unknown"
+        out["same_version"] = {
+            "version": target, "files_differing": differing, "changed": len(out["upgrade"]["changed"]),
+            "retired": len(out["upgrade"]["retired"]), "package_source_commit": commit, "package_built_at": built,
+            "statement": ("the package has the same version number %s as this installation, but %d core file(s) "
+                          "differ; the notes shown (`changes`) describe the installed version %s, not this content; "
+                          "package built from commit %s at %s" % (target, differing, target, commit, built))}
     # data migrations that MAY apply: every step declared by the package (corrected 2026-11-13, audit H-05).
     # Steps are state-based (m004 recurs at each version): the journal never removes a step from the
     # approval; `migrate --plan`, run by the new code, decides which ones are actually due.

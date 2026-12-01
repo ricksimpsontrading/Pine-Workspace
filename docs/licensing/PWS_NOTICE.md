@@ -9,9 +9,10 @@ development standard). Its original components are licensed as follows
 - the core — every original component not listed below — under the Apache
   License, Version 2.0 (see LICENSE; SPDX: Apache-2.0);
 - the PineTS thin adapter — tools/pine_exec/runner.mjs, normalize.mjs,
-  datasets.mjs and fingerprint.mjs, with the package metadata that declares
-  it (tools/pine_exec/package.json) — under the GNU Affero General Public
-  License, version 3 only (see tools/pine_exec/LICENSE; SPDX: AGPL-3.0-only).
+  datasets.mjs, fingerprint.mjs and graphics.mjs, with the package metadata
+  that declares it (tools/pine_exec/package.json) — under the GNU Affero
+  General Public License, version 3 only (see tools/pine_exec/LICENSE; SPDX:
+  AGPL-3.0-only).
 
 The adapter loads the third-party PineTS engine (AGPL-3.0-only, installed by
 each user, never shipped) inside its own Node.js process. The Apache-2.0 core

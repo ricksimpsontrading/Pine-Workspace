@@ -24,7 +24,9 @@ value (`current`, `current_label`), the canonical `choices` when the value
 is an enumeration, a `keep_label` ("Keep … (Back)": no write when the value
 does not change) and `free_text` when the value is typed conversationally.
 """
-from . import i18n, profiles
+import re
+
+from . import assist, i18n, profiles
 
 MAX_OPTIONS = 4
 DEFAULT_PROFILES = ("FREE", "PRIVATE", "COMMERCIAL")   # config.PROFILES_FOR_DEFAULT
@@ -64,12 +66,28 @@ def _setting(node_id, lang, route, current, current_label, choices=None, free_te
     if extra.get("invalid"):
         n["keep_label"] = None          # an invalid value is never offered as "keep" (audit B-05)
     if choices is not None:
-        n["choices"] = [{"value": v, "label": lbl, "selected": v == current} for v, lbl in choices]
+        descs = n.pop("choice_descriptions", None) or {}
+        n["choices"] = [dict({"value": v, "label": lbl, "selected": v == current},
+                             **({"description": descs[v]} if v in descs else {})) for v, lbl in choices]
     return n
 
 
+def _short(text, n):
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+
+
+def _date(stamp, lang):
+    """2026-11-30T01:34:11Z -> 30/11/2026 01:34 UTC (fr) or 2026-11-30 01:34 UTC (en); the stamp as is otherwise."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):\d{2}Z", stamp or "")
+    if not m:
+        return stamp or "?"
+    y, mo, d, h, mi = m.groups()
+    return ("%s/%s/%s %s:%s UTC" % (d, mo, y, h, mi)) if lang == "fr" else ("%s-%s-%s %s:%s UTC" % (y, mo, d, h, mi))
+
+
 HEADER_MAX = 12                       # limit of the dialog tool's header chip
-SCREEN_HEADERS = ("kind", "profile", "script", "setting", "confirm")
+SCREEN_HEADERS = ("kind", "profile", "script", "setting", "confirm", "experiment", "archive")
 
 
 def _add_headers(nodes, lang):
@@ -104,6 +122,11 @@ def paginate(options, lang, with_back=True, more_label=None):
     return screens
 
 
+def _assist_label(profile, lang):
+    label = assist.LABELS[profile]
+    return label + (i18n.t("menu.assist.default_suffix", lang) if profile == assist.DEFAULT else "")
+
+
 def _config_children(status, lang):
     cfg = status.get("config") or {}
     holder = cfg.get("copyright_holder")
@@ -118,11 +141,21 @@ def _config_children(status, lang):
     dests = [d for d in (cfg.get("github_destinations") or []) if isinstance(d, dict) and d.get("name")]
     dest_names = [d["name"] for d in dests]
     cleanup = bool(cfg.get("startup_cleanup", True))
+    a = status.get("assistance") or {}
+    assist_profile = assist.normalize(a.get("profile")) or assist.DEFAULT
+    assist_invalid = a.get("source") == "invalid"
     on_off = {True: i18n.t("menu.cleanup.on", lang), False: i18n.t("menu.cleanup.off", lang)}
     return [
         _setting("config.language", lang, "command:config set language", lang,
                  i18n.t("menu.language.%s" % lang, lang),
                  choices=[(code, i18n.t("menu.language.%s" % code, lang)) for code in i18n.LANGUAGES]),
+        _setting("config.assist", lang, "command:config set assistance_profile", assist_profile,
+                 (i18n.t("menu.assist.invalid", lang, value=str(a.get("invalid_value"))[:60]) if assist_invalid
+                  else _assist_label(assist_profile, lang)),
+                 choices=[(p, _assist_label(p, lang)) for p in assist.PROFILES],
+                 choice_descriptions={p: assist.TEXT[p][lang if lang in ("fr", "en") else "en"]["desc"]
+                                      for p in assist.PROFILES},
+                 invalid=assist_invalid),
         _setting("config.identity", lang, "command:config set identity.copyright_holder", holder,
                  identity_label, free_text=True, aliases=aliases),
         _setting("config.profile", lang, "command:config set identity.default_profile", default_profile,
@@ -141,8 +174,9 @@ def _config_children(status, lang):
     ]
 
 
-def build_menu(status):
-    """Build the tree from a session-status dict. Pure function (no I/O)."""
+def build_menu(status, catalogue=None):
+    """Build the tree from a session-status dict and the experiment catalogue (experiment.catalogue). Pure
+    function (no I/O)."""
     lang = status.get("language") or i18n.DEFAULT_LANGUAGE
     products = status.get("products") or []
     registered = [p for p in products if p.get("product_structure_status") == "REGISTERED"]
@@ -159,21 +193,31 @@ def build_menu(status):
     no_prod = i18n.t("menu.na.no_product", lang)
     need = {"applicable": bool(registered), "reason": None if registered else no_reg, "needs_script": True}
 
-    work_children = [
-        _action("work.develop", lang, "pine-develop", **need),
-        _action("work.docs", lang, "pine-docs", **need),
-        _action("work.research", lang, "pine-research", **need),
-        _action("work.review", lang, "pine-review", **need),
-        _action("work.audit", lang, "pine-audit", **need),
-    ]
-    new_children = [
-        _action("new.script", lang, "pine-new", profile_screen=True),
-        _action("new.import", lang, "pine-onboard",
+    cat = catalogue or {}
+    defs = [d for d in cat.get("definitions") or [] if d.get("name")]
+    archives = [x for x in cat.get("archives") or [] if x.get("readable")]
+    # four families ratified by the holder on 2026-11-30 (J): Development, Research / laboratory, Quality /
+    # publication, Maintenance / configuration — always the ACTION first, then the script, the experiment or the archive
+    develop_children = [
+        _action("develop.modify", lang, "pine-develop", **need),
+        _action("develop.recall", lang, "pine-history", read_only=True, **need),
+        _action("develop.docs", lang, "pine-docs", **need),
+        _action("develop.new", lang, "pine-new", profile_screen=True),
+        _action("develop.import", lang, "pine-onboard",
                 unregistered=list(status.get("unregistered_pine") or []), not_ready=not_ready),
+    ]
+    lab_children = [
+        _action("lab.research", lang, "pine-research", **need),
+        _action("lab.experiment", lang, "pine-local-test", step="plan", needs_experiment=True,
+                applicable=bool(defs), reason=None if defs else i18n.t("menu.na.no_experiment", lang)),
+        _action("lab.archive", lang, "pine-local-test", step="archived", needs_archive=True, read_only=True,
+                applicable=bool(archives), reason=None if archives else i18n.t("menu.na.no_archive", lang)),
     ]
     quality_children = [
         _action("quality.local", lang, "pine-local-test", **need),
         _action("quality.tv", lang, "tv-validate", **need),
+        _action("quality.review", lang, "pine-review", **need),
+        _action("quality.audit", lang, "pine-audit", **need),
         _action("quality.license", lang, "pine-license", **need),
         _action("quality.release", lang, "pine-release", **need),
         _action("quality.github", lang, "pine-github", **need),
@@ -197,14 +241,19 @@ def build_menu(status):
               children=paginate(tools_children, lang)),
         _action("maintenance.archives", lang, "pine-maintenance"),
     ]
+
+    def _hidden(children):
+        return [{"id": c["id"], "reason": c["reason"]} for c in children if not c["applicable"]]
+
+    lab_open = any(c["applicable"] for c in lab_children)
     top = [
-        _node("work", i18n.t("menu.work", lang), kind="submenu",
-              applicable=bool(registered), reason=None if registered else no_reg,
-              description=i18n.t("menu.work.desc", lang),
-              children=paginate([c for c in work_children if c["applicable"]], lang)),
-        _node("new", i18n.t("menu.new", lang), kind="submenu",
-              description=i18n.t("menu.new.desc", lang),
-              children=paginate(new_children, lang)),
+        _node("develop", i18n.t("menu.develop", lang), kind="submenu",
+              description=i18n.t("menu.develop.desc", lang), hidden=_hidden(develop_children),
+              children=paginate([c for c in develop_children if c["applicable"]], lang)),
+        _node("lab", i18n.t("menu.lab", lang), kind="submenu",
+              applicable=lab_open, reason=None if lab_open else no_reg,
+              description=i18n.t("menu.lab.desc", lang), hidden=_hidden(lab_children),
+              children=paginate([c for c in lab_children if c["applicable"]], lang)),
         _node("quality", i18n.t("menu.quality", lang), kind="submenu",
               applicable=bool(registered), reason=None if registered else (no_reg if has_products else no_prod),
               description=i18n.t("menu.quality.desc", lang),
@@ -213,6 +262,18 @@ def build_menu(status):
               description=i18n.t("menu.maintenance.desc", lang),
               children=paginate(maintenance_children, lang)),
     ]
+    budget_text = lambda d: (i18n.t("menu.experiment.budget", lang, planned=d["budget"].get("planned"),
+                                    ceiling=d["budget"].get("ceiling"))
+                             if isinstance(d.get("budget"), dict) else "")
+    experiment_nodes = [_node("experiment.%s" % d["name"], d["label"], kind="experiment", name=d["name"],
+                              description=_short(d.get("question") or "", 120), budget=d.get("budget"),
+                              budget_label=budget_text(d), reuses_earlier_runs=d.get("reuses_earlier_runs"))
+                        for d in defs]
+    archive_nodes = [_node("archive.%s" % x["experiment_id"],
+                           i18n.t("menu.archive.label", lang, label=x["label"], date=_date(x.get("archived_at"), lang)),
+                           kind="archive", name=x["name"], experiment_id=x["experiment_id"],
+                           description=_short(x.get("first_line") or "", 120))
+                     for x in archives]
     script_nodes = [_node("script.%s" % s["slug"], s["label"], kind="script", slug=s["slug"])
                     for s in scripts]
     profile_options = [
@@ -240,6 +301,10 @@ def build_menu(status):
         "script_screens": (paginate(script_nodes, lang, more_label=i18n.t("menu.script.others", lang))
                            if script_nodes else []),
         "not_ready": not_ready,
+        "choose_experiment_label": i18n.t("menu.experiment.choose", lang),
+        "experiment_screens": paginate(experiment_nodes, lang) if experiment_nodes else [],
+        "choose_archive_label": i18n.t("menu.archive.choose", lang),
+        "archive_screens": paginate(archive_nodes, lang) if archive_nodes else [],
         "kinds": [{"value": k, "label": i18n.t("menu.kind.%s" % k, lang)}
                   for k in ("indicator", "strategy", "library")],
         "profiles": profile_options,
